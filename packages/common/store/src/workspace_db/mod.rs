@@ -191,6 +191,15 @@ impl WorkspaceDb {
         Ok(update)
     }
 
+    /// Permanently delete a page from the root doc and record any emitted update.
+    pub fn delete_page(&mut self, page_id: &str) -> StoreResult<Option<Vec<u8>>> {
+        let update = self.root.delete_page(page_id)?;
+        if let Some(ref bytes) = update {
+            self.record_update(self.space_id.clone(), bytes.clone());
+        }
+        Ok(update)
+    }
+
     /// Load or CRDT-merge a workspace `db$` table document from encoded v1 bytes.
     ///
     /// If local writes occurred before the snapshot arrived, merges via CRDT `apply_update_v1`

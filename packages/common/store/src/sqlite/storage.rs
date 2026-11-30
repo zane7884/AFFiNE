@@ -15,6 +15,7 @@ use crate::error::StoreResult;
 pub struct SqliteDocStorage {
     pub(super) pool: Pool<Sqlite>,
     path: String,
+    pub(super) read_only: bool,
 }
 
 impl SqliteDocStorage {
@@ -35,13 +36,66 @@ impl SqliteDocStorage {
                 .idle_timeout(None)
                 .max_lifetime(None)
                 .connect_lazy_with(base_options);
-            Self { pool, path }
+            Self {
+                pool,
+                path,
+                read_only: false,
+            }
         } else {
             let pool = SqlitePoolOptions::new()
                 .max_connections(4)
                 .connect_lazy_with(base_options.journal_mode(SqliteJournalMode::Wal));
-            Self { pool, path }
+            Self {
+                pool,
+                path,
+                read_only: false,
+            }
         }
+    }
+
+    /// Open an existing SQLite database in strict read-only mode (`read_only(true)`,
+    /// `create_if_missing(false)`): performs zero migrations, zero WAL creation, and zero
+    /// compaction writeback. Uses `immutable(true)` strictly when neither `-wal` nor `-shm`
+    /// exists on disk (e.g. standalone `.affine` backup files), never bypassing SHM/WAL locks
+    /// when a live writer or even a `0`-byte `-wal` sidecar is present.
+    pub fn open_read_only(path: impl Into<String>) -> Self {
+        let raw_path = path.into();
+        let path = if raw_path == ":memory:" {
+            raw_path
+        } else {
+            std::fs::canonicalize(&raw_path)
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or(raw_path)
+        };
+        let wal_absent = matches!(
+            std::fs::metadata(format!("{path}-wal")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound
+        );
+        let shm_absent = matches!(
+            std::fs::metadata(format!("{path}-shm")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound
+        );
+        let can_use_immutable =
+            path != ":memory:" && std::fs::metadata(&path).is_ok() && wal_absent && shm_absent;
+        let options = SqliteConnectOptions::new()
+            .filename(&path)
+            .read_only(true)
+            .immutable(can_use_immutable)
+            .create_if_missing(false)
+            .busy_timeout(std::time::Duration::from_millis(5_000));
+        let pool = SqlitePoolOptions::new()
+            .max_connections(4)
+            .connect_lazy_with(options);
+        Self {
+            pool,
+            path,
+            read_only: true,
+        }
+    }
+
+    /// Return whether this storage handle was opened in strict read-only mode.
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
     }
 
     /// Return the underlying database path string.

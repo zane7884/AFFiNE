@@ -8,7 +8,7 @@ use blocksuite_playground_doc::read::{
 use ui::{Context, Window};
 use y_octo::{AHashMap, Any, SessionValue};
 
-use crate::PlaygroundView;
+use crate::{PlaygroundView, theme::PlaygroundTheme};
 
 use super::{
     DragItemInitial, EdgelessElementAction, EdgelessElementToolbarHost, ElementColorSlot,
@@ -30,6 +30,35 @@ fn stroke_style_wire(style: StrokeStyle) -> &'static str {
         StrokeStyle::Solid => "solid",
         StrokeStyle::Dash => "dash",
         StrokeStyle::None => "none",
+    }
+}
+
+pub(super) fn stroke_token_to_wire_any(token: &str) -> Any {
+    if token == super::DEFAULT_BRUSH_COLOR || token == "--affine-palette-line-black" {
+        let to_hex = |theme: PlaygroundTheme| -> String {
+            let hsla = theme
+                .css_color("--affine-v2-edgeless-palette-black")
+                .unwrap_or_else(|| {
+                    if theme == PlaygroundTheme::Dark {
+                        ui::rgb(0xFFFFFF).into()
+                    } else {
+                        ui::rgb(0x000000).into()
+                    }
+                });
+            crate::block_flow::hsla_to_css_hex(hsla)
+        };
+        let mut map = AHashMap::default();
+        map.insert(
+            "dark".to_string(),
+            Any::String(to_hex(PlaygroundTheme::Dark)),
+        );
+        map.insert(
+            "light".to_string(),
+            Any::String(to_hex(PlaygroundTheme::Light)),
+        );
+        Any::Object(Box::new(map))
+    } else {
+        Any::String(token.to_string())
     }
 }
 
@@ -401,7 +430,7 @@ impl PlaygroundView {
                                 sid,
                                 id,
                                 "strokeColor",
-                                SessionValue::Any(Any::String(token.clone())),
+                                SessionValue::Any(stroke_token_to_wire_any(token)),
                                 now_ms,
                             )?;
                         }
@@ -412,7 +441,7 @@ impl PlaygroundView {
                                 sid,
                                 id,
                                 "stroke",
-                                SessionValue::Any(Any::String(token.clone())),
+                                SessionValue::Any(stroke_token_to_wire_any(token)),
                                 now_ms,
                             )?;
                         }
@@ -428,7 +457,7 @@ impl PlaygroundView {
                                 sid,
                                 id,
                                 "color",
-                                SessionValue::Any(Any::String(token.clone())),
+                                SessionValue::Any(stroke_token_to_wire_any(token)),
                                 now_ms,
                             )?;
                         }
@@ -440,7 +469,7 @@ impl PlaygroundView {
                         page.set_block_prop(
                             id,
                             "prop:color",
-                            SessionValue::Any(Any::String(token.clone())),
+                            SessionValue::Any(stroke_token_to_wire_any(token)),
                             now_ms,
                         )?;
                     }
@@ -578,7 +607,7 @@ impl PlaygroundView {
                                 sid,
                                 id,
                                 "color",
-                                SessionValue::Any(Any::String(token.clone())),
+                                SessionValue::Any(stroke_token_to_wire_any(token)),
                                 now_ms,
                             )?;
                         }

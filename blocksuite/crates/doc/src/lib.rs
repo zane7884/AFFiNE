@@ -40,17 +40,29 @@ pub fn client_id_from_seed(seed: u64) -> u64 {
     if masked == 0 { 1 } else { masked }
 }
 
-/// Generate a random non-zero 53-bit client ID on native platforms.
-#[cfg(not(target_family = "wasm"))]
+/// Generate a cryptographically random non-zero 53-bit client ID (`1..=2^53-1`) using the
+/// platform CSPRNG (`getrandom` on native and `wasm_js` on `wasm32`).
+///
+/// Fails closed with [`DocError::RandomSource`] if the platform RNG is unavailable; never
+/// falls back to deterministic sequences.
+pub fn try_random_client_id() -> DocResult<u64> {
+    let mut bytes = [0u8; 8];
+    getrandom::fill(&mut bytes).map_err(|e| DocError::RandomSource(e.to_string()))?;
+    let raw = u64::from_le_bytes(bytes) & MAX_JS_CLIENT_ID;
+    Ok(if raw == 0 { 1 } else { raw })
+}
+
+/// Generate a random non-zero 53-bit client ID via [`try_random_client_id`].
 pub fn random_client_id() -> u64 {
-    use rand::Rng;
-    rand::rng().random_range(1..=MAX_JS_CLIENT_ID)
+    try_random_client_id().expect("platform CSPRNG unavailable")
 }
 
 #[derive(Debug, Error)]
 pub enum DocError {
     #[error("invalid 53-bit client id: {0} (must be in 1..=2^53-1)")]
     InvalidClientId(u64),
+    #[error("random source unavailable: {0}")]
+    RandomSource(String),
     #[error("crdt codec error: {0}")]
     Codec(#[from] y_octo::JwstCodecError),
     #[error("wire protocol error: {0}")]

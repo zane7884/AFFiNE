@@ -311,7 +311,7 @@ fn mobile_edgeless_default_showcase_keeps_frame_title_unoccluded_by_note_header(
 
 #[test]
 fn note_slicer_background_map_and_mindmap_locked_and_dangling_guards() {
-    let (platform, app, win, hw) = start_edgeless_toolbar_view();
+    let (platform, app, win, _hw) = start_edgeless_toolbar_view();
 
     // 1. Note Slicer preserves `{light, dark}` background as a nested Y.Map and respects edgeless_readonly.
     let sliced = app
@@ -345,7 +345,6 @@ fn note_slicer_background_map_and_mindmap_locked_and_dangling_guards() {
             })
         })
         .unwrap();
-    hw.request_frame();
     app.update(|cx| {
         win.update(cx, |v, _, _| {
             let snap = v.snapshot.as_ref().unwrap();

@@ -39,7 +39,7 @@ pub use element_toolbar::{
     AlignOp, EdgelessElementAction, EdgelessElementToolbarHost, ElementColorSlot, ElementSubMenu,
     ElementToolbarSummary, FILL_PALETTE, FONT_SIZE_TIERS, MindmapToolbarSummary,
     NOTE_SHADOW_PRESETS, STROKE_PALETTE, STROKE_WIDTH_TIERS, build_edgeless_element_toolbar,
-    summarize_element_toolbar,
+    summarize_element_toolbar, sync_selection_from_snapshot,
 };
 pub use frame_membership::{
     compute_frame_membership_updates, find_frame_containing_point, hovered_frame_for_drag,

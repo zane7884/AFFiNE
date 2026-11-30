@@ -401,6 +401,11 @@ impl WorkspaceDirectory {
         Ok(self.db.restore_page(doc_id.as_str())?.is_some())
     }
 
+    /// Permanently remove a document from the workspace root and enqueue the emitted update.
+    pub fn delete_doc(&mut self, doc_id: &DocId) -> StoreResult<bool> {
+        Ok(self.db.delete_page(doc_id.as_str())?.is_some())
+    }
+
     fn ensure_projection_fresh(&self) -> StoreResult<()> {
         let root_revision = self.db.root().revision();
         let props_revision = self

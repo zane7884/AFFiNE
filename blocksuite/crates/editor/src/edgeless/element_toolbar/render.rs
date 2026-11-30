@@ -97,12 +97,12 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
         && authoring
             .single_selected()
             .is_some_and(|s| s.kind.is_rotatable());
-    let has_north_quick_connect = !summary.is_locked
+    let has_quick_connect = !summary.is_locked
         && authoring
             .single_selected()
             .is_some_and(|s| s.kind == super::SpatialItemKind::Shape && !s.in_mindmap);
     let has_top_header_pill = summary.note_in_page || summary.has_frame_actions;
-    let top_pad = if has_north_quick_connect {
+    let top_pad = if has_quick_connect {
         54.0
     } else if has_top_header_pill {
         38.0
@@ -111,11 +111,12 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
     } else {
         0.0
     };
+    let bottom_pad = if has_quick_connect { 40.0 } else { 0.0 };
     let anchor = FlowRect::new(
         f32::from(tl.x),
         f32::from(tl.y) - top_pad,
         (f32::from(br.x) - f32::from(tl.x)).max(2.0),
-        (f32::from(br.y) - f32::from(tl.y)).max(2.0) + top_pad,
+        (f32::from(br.y) - f32::from(tl.y)).max(2.0) + top_pad + bottom_pad,
     );
 
     const PAD: f32 = 4.0;
@@ -179,15 +180,10 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
         return Some(div().size_full().child(bar).into_any_element());
     }
 
-    let mut content_w = 2.0 * PAD + 2.0;
-    let mut item_count = 0usize;
+    let mut item_widths: Vec<f32> = Vec::with_capacity(20);
     {
         let mut add_w = |w: f32| {
-            if item_count > 0 {
-                content_w += GAP;
-            }
-            content_w += w;
-            item_count += 1;
+            item_widths.push(w);
         };
         if summary.can_group {
             add_w(PILL_BTN);
@@ -250,19 +246,47 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
         }
     }
     // Common trailing actions: separator (only when leading items exist) + Lock + Z-order (2) + Copy + Duplicate + Delete.
-    let has_leading = item_count > 0;
+    let has_leading = !item_widths.is_empty();
     if has_leading {
-        content_w += GAP + SEP_W + GAP;
+        item_widths.push(SEP_W);
     }
-    content_w += WIDE_BTN + 5.0 * (GAP + BTN);
+    item_widths.extend_from_slice(&[WIDE_BTN, BTN, BTN, BTN, BTN, BTN]);
+    let content_w = 2.0 * PAD
+        + 2.0
+        + item_widths.iter().sum::<f32>()
+        + GAP * (item_widths.len().saturating_sub(1) as f32);
 
     let max_bar_w = (viewport_width - 16.0).max(80.0);
     let wraps = content_w > max_bar_w;
-    let bar_w = content_w.min(max_bar_w).ceil();
+    let usable_row_max = (max_bar_w - 2.0 * PAD - 2.0).max(BTN);
+    let est_rows = if wraps {
+        (content_w / usable_row_max).ceil().max(2.0)
+    } else {
+        1.0
+    };
+    // Balance row widths when wrapping so narrow screens (e.g. 390px) split evenly
+    // into balanced rows instead of stranding 1-2 orphan buttons on the final row.
+    let bar_w = if wraps {
+        let target_w = (content_w / est_rows) + WIDE_BTN + 2.0 * PAD + 2.0;
+        target_w.ceil().min(max_bar_w)
+    } else {
+        content_w.ceil()
+    };
+    // Simulate exact greedy flex-wrap row breaks against `bar_w` so `bar_h` matches layout 1:1.
     let rows = if wraps {
-        (content_w / (max_bar_w - 2.0 * PAD).max(BTN))
-            .ceil()
-            .max(2.0)
+        let inner_max = (bar_w - 2.0 * PAD - 2.0).max(BTN);
+        let mut actual_rows = 1usize;
+        let mut row_used = 0.0_f32;
+        for &w in &item_widths {
+            let needed = if row_used == 0.0 { w } else { GAP + w };
+            if row_used > 0.0 && row_used + needed > inner_max + 0.01 {
+                actual_rows += 1;
+                row_used = w;
+            } else {
+                row_used += needed;
+            }
+        }
+        actual_rows as f32
     } else {
         1.0
     };

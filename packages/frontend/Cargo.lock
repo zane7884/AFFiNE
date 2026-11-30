@@ -60,6 +60,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "tokio",
  "y-octo",
 ]
 
@@ -594,6 +595,7 @@ dependencies = [
  "axum",
  "clap",
  "futures-util",
+ "getrandom 0.3.4",
  "proptest",
  "rand 0.9.5",
  "rand_chacha 0.9.0",

@@ -3,6 +3,7 @@ import app.affine.pro.host.AffineImeController
 import app.affine.pro.host.AffineSurfaceView
 import app.affine.pro.host.ShareDiskInbox
 import app.affine.pro.host.ShareIntentBridge
+import app.affine.pro.host.ShareReceiverActivity
 import app.affine.pro.host.AndroidAutofillController
 import app.affine.pro.host.AndroidBackDispatcher
 import app.affine.pro.host.AndroidBootstrapCoordinator
@@ -2785,5 +2786,420 @@ fun main() {
     seq28Dir.deleteRecursively()
   }
 
-  println("Kotlin JNI Android host parity check passed (28/28 sequences)")
+  // Sequence 29: Readonly page and incomplete runNative timeout never burn inbox attempts.
+  val seq29Handle = NativeBridge.nativeCreateHost()
+  val seq29Dir = java.nio.file.Files.createTempDirectory("affine-share-guard-").toFile()
+  try {
+    NativeBridge.nativeLoadShowcaseDocument(seq29Handle)
+    val inbox29Dir = java.io.File(seq29Dir, ShareDiskInbox.DEFAULT_DIR_NAME)
+    val inbox29 = ShareDiskInbox(inbox29Dir)
+    val bridge29 = ShareIntentBridge { seq29Handle }
+    val batch29 = inbox29.writeBatch(
+      action = "android.intent.action.SEND",
+      mimeType = "text/plain",
+      subject = "Guard Test",
+      text = "Should wait while readonly or timed out",
+      streamUris = emptyList(),
+      streamBytes = emptyMap(),
+      batchId = "seq29-batch-1",
+    )
+    checkEq(batch29 != null, true, "seq29 persisted disk inbox batch")
+    val attemptsFile29 = java.io.File(inbox29Dir, "seq29-batch-1.attempts")
+
+    // 1. Readonly page must skip drain without incrementing attempts or quarantining.
+    NativeBridge.nativeSetPageReadonly(seq29Handle, true)
+    checkEq(NativeBridge.nativeIsPageReadonly(seq29Handle), true, "seq29 page is readonly")
+    var quarantined29 = 0
+    val drainedReadonly = bridge29.drainDiskInbox(
+      inbox = inbox29,
+      drainTargetProvider = { ShareIntentBridge.ShareDrainTarget.DurableWorkspace("ws-guard") },
+      isReady = { true },
+      ingestNative = { 0 },
+      onBatchQuarantined = { quarantined29 += 1 },
+    )
+    checkEq(drainedReadonly, 0, "seq29 readonly page skips share ingest")
+    checkEq(quarantined29, 0, "seq29 readonly page does not quarantine batch")
+    checkEq(attemptsFile29.exists(), false, "seq29 readonly page keeps attempts == 0")
+    checkEq(inbox29.listPendingBatches().size, 1, "seq29 readonly page retains pending batch")
+
+    // 2. Timed-out / aborted runNative (returns before block finishes) must not burn attempts.
+    NativeBridge.nativeSetPageReadonly(seq29Handle, false)
+    checkEq(NativeBridge.nativeIsPageReadonly(seq29Handle), false, "seq29 page restored writable")
+    val drainedTimeout = bridge29.drainDiskInbox(
+      inbox = inbox29,
+      drainTargetProvider = { ShareIntentBridge.ShareDrainTarget.DurableWorkspace("ws-guard") },
+      isReady = { true },
+      ingestNative = { 0 },
+      onBatchQuarantined = { quarantined29 += 1 },
+      runNative = { _ -> /* simulate 5s CountDownLatch timeout before main-thread completion */ },
+    )
+    checkEq(drainedTimeout, 0, "seq29 timed-out runNative returns 0")
+    checkEq(quarantined29, 0, "seq29 timed-out runNative does not quarantine batch")
+    checkEq(attemptsFile29.exists(), false, "seq29 timed-out runNative keeps attempts == 0")
+    checkEq(inbox29.listPendingBatches().size, 1, "seq29 timed-out runNative retains pending batch")
+
+    // 3. ShareDiskInbox enforces MAX_PENDING_BATCHES cap against unbounded disk growth.
+    val capInbox = ShareDiskInbox(java.io.File(seq29Dir, "cap-inbox"))
+    for (i in 0 until ShareDiskInbox.MAX_PENDING_BATCHES) {
+      val b = capInbox.writeBatch(
+        action = "android.intent.action.SEND",
+        mimeType = "text/plain",
+        subject = "Cap $i",
+        text = "item $i",
+        streamUris = emptyList(),
+        streamBytes = emptyMap(),
+        batchId = "cap-batch-$i",
+      )
+      checkEq(b != null, true, "seq29 cap batch $i accepted")
+    }
+    val overflow = capInbox.writeBatch(
+      action = "android.intent.action.SEND",
+      mimeType = "text/plain",
+      subject = "Overflow",
+      text = "overflow",
+      streamUris = emptyList(),
+      streamBytes = emptyMap(),
+      batchId = "cap-batch-overflow",
+    )
+    checkEq(overflow == null, true, "seq29 inbox rejects batch beyond MAX_PENDING_BATCHES")
+  } finally {
+    NativeBridge.nativeDestroyHost(seq29Handle)
+    seq29Dir.deleteRecursively()
+  }
+
+  // Sequence 30: Exact UTF-8 manifest byte accounting (3-byte CJK near 128 MiB cap) + bounded invalid/ quarantine.
+  val seq30Dir = java.nio.file.Files.createTempDirectory("affine-share-utf8-cap-").toFile()
+  try {
+    val inbox30Dir = java.io.File(seq30Dir, ShareDiskInbox.DEFAULT_DIR_NAME)
+    val inbox30 = ShareDiskInbox(inbox30Dir)
+    inbox30Dir.mkdirs()
+
+    // Seed an existing 127 MiB + 1000 KiB payload so remaining budget is ~24 KiB.
+    val prefillFile = java.io.File(inbox30Dir, "prefill-att-0.bin")
+    java.io.RandomAccessFile(prefillFile, "rw").use { raf ->
+      raf.setLength(ShareDiskInbox.MAX_TOTAL_INBOX_BYTES - 24L * 1024L)
+    }
+
+    // 10_000 CJK chars = 10_000 UTF-16 code units (< 24 KiB if miscounted by String.length),
+    // but 30_000 UTF-8 bytes (> 24 KiB remaining budget) -> MUST be rejected!
+    val cjkOverflow = "中".repeat(10_000)
+    val rejectedCjk = inbox30.writeBatch(
+      action = "android.intent.action.SEND",
+      mimeType = "text/plain",
+      subject = "CJK Cap Check",
+      text = cjkOverflow,
+      streamUris = emptyList(),
+      streamBytes = emptyMap(),
+      batchId = "seq30-cjk-overflow",
+    )
+    checkEq(
+      rejectedCjk,
+      null,
+      "seq30 multi-byte UTF-8 CJK manifest exceeding 128 MiB cap is rejected before write",
+    )
+    checkEq(
+      inbox30Dir.walkTopDown().filter { it.isFile }.sumOf { it.length() } <= ShareDiskInbox.MAX_TOTAL_INBOX_BYTES,
+      true,
+      "seq30 total recursive inbox bytes stay <= MAX_TOTAL_INBOX_BYTES",
+    )
+
+    // Remove prefill and verify >64 KiB CJK plain text (25_000 chars = 75_000 UTF-8 bytes) round-trips cleanly!
+    prefillFile.delete()
+    val cjkLarge = "测".repeat(25_000)
+    val largeAccepted = inbox30.writeBatch(
+      action = "android.intent.action.SEND",
+      mimeType = "text/plain",
+      subject = "Large CJK",
+      text = cjkLarge,
+      streamUris = emptyList(),
+      streamBytes = emptyMap(),
+      batchId = "seq30-cjk-large",
+    )
+    checkEq(largeAccepted != null, true, "seq30 >64 KiB CJK share manifest accepted without UTFDataFormatException")
+    val decoded30 = inbox30.listPendingBatches()
+    checkEq(decoded30.size, 1, "seq30 decoded 1 pending batch")
+    checkEq(decoded30[0].items[0].content, cjkLarge, "seq30 >64 KiB CJK text round-trips losslessly")
+
+    // Quarantine files inside invalid/ count toward total inbox bytes and are bounded to 16 MiB.
+    val invalidDir30 = inbox30.invalidDir
+    invalidDir30.mkdirs()
+    val oldQuarantine = java.io.File(invalidDir30, "old-corrupt.bin")
+    java.io.RandomAccessFile(oldQuarantine, "rw").use { it.setLength(12L * 1024L * 1024L) }
+    oldQuarantine.setLastModified(1_000L)
+    val newerQuarantine = java.io.File(invalidDir30, "newer-corrupt.bin")
+    java.io.RandomAccessFile(newerQuarantine, "rw").use { it.setLength(10L * 1024L * 1024L) }
+    newerQuarantine.setLastModified(2_000L)
+    inbox30.quarantineBatch(decoded30[0])
+    val invalidBytesAfter = invalidDir30.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    checkEq(
+      invalidBytesAfter <= ShareDiskInbox.MAX_INVALID_QUARANTINE_BYTES,
+      true,
+      "seq30 invalid/ quarantine directory pruned within MAX_INVALID_QUARANTINE_BYTES",
+    )
+    checkEq(oldQuarantine.exists(), false, "seq30 oldest quarantined file pruned first")
+  } finally {
+    seq30Dir.deleteRecursively()
+  }
+
+  // Sequence 31: Concurrent ShareDiskInbox instances racing on MAX_PENDING_BATCHES (64th slot)
+  // and MAX_TOTAL_INBOX_BYTES (128 MiB budget) must strictly serialize and accept only 1 winner.
+  val seq31Dir = java.nio.file.Files.createTempDirectory("affine-share-inbox-seq31-").toFile()
+  try {
+    // Part A: Race two separate ShareDiskInbox instances for the 64th pending batch slot.
+    val batchRaceDir = java.io.File(seq31Dir, "batch-cap-race")
+    val seedInbox = ShareDiskInbox(batchRaceDir)
+    for (i in 1 until ShareDiskInbox.MAX_PENDING_BATCHES) {
+      val seeded = seedInbox.writeBatch(
+        action = "android.intent.action.SEND",
+        mimeType = "text/plain",
+        subject = "Seed $i",
+        text = "seed-$i",
+        streamUris = emptyList(),
+        streamBytes = emptyMap(),
+        batchId = "seed-$i",
+        createdAtMs = i.toLong(),
+      )
+      checkEq(seeded != null, true, "seq31 seeded batch $i accepted")
+    }
+    checkEq(
+      seedInbox.listPendingBatches().size,
+      ShareDiskInbox.MAX_PENDING_BATCHES - 1,
+      "seq31 63 pending batches ready before final-slot race",
+    )
+
+    repeat(16) { round ->
+      val readyLatch = java.util.concurrent.CountDownLatch(2)
+      val goLatch = java.util.concurrent.CountDownLatch(1)
+      val results = java.util.concurrent.ConcurrentLinkedQueue<Boolean>()
+      val t1 = Thread {
+        val writerA = ShareDiskInbox(batchRaceDir)
+        readyLatch.countDown()
+        goLatch.await()
+        val res = writerA.writeBatch(
+          action = "android.intent.action.SEND",
+          mimeType = "text/plain",
+          subject = "Contender A $round",
+          text = "payload-a-$round",
+          streamUris = emptyList(),
+          streamBytes = emptyMap(),
+          batchId = "race-$round-a",
+          createdAtMs = 10_000L + round,
+        )
+        results.add(res != null)
+      }
+      val t2 = Thread {
+        val writerB = ShareDiskInbox(batchRaceDir)
+        readyLatch.countDown()
+        goLatch.await()
+        val res = writerB.writeBatch(
+          action = "android.intent.action.SEND",
+          mimeType = "text/plain",
+          subject = "Contender B $round",
+          text = "payload-b-$round",
+          streamUris = emptyList(),
+          streamBytes = emptyMap(),
+          batchId = "race-$round-b",
+          createdAtMs = 10_000L + round,
+        )
+        results.add(res != null)
+      }
+      t1.start()
+      t2.start()
+      readyLatch.await()
+      goLatch.countDown()
+      t1.join()
+      t2.join()
+
+      val acceptedCount = results.count { it }
+      checkEq(acceptedCount, 1, "seq31 round $round exactly 1 contender wins the 64th slot")
+      val pendingNow = seedInbox.listPendingBatches()
+      checkEq(
+        pendingNow.size,
+        ShareDiskInbox.MAX_PENDING_BATCHES,
+        "seq31 round $round pending count never exceeds MAX_PENDING_BATCHES",
+      )
+      val winner = pendingNow.first { it.batchId.startsWith("race-$round-") }
+      seedInbox.removeCommittedBatch(winner)
+    }
+
+    // Part B: Race two separate ShareDiskInbox instances for the last ~64 KiB under MAX_TOTAL_INBOX_BYTES.
+    val byteRaceDir = java.io.File(seq31Dir, "byte-cap-race")
+    byteRaceDir.mkdirs()
+    val prefill = java.io.File(byteRaceDir, "prefill-att-0.bin")
+    java.io.RandomAccessFile(prefill, "rw").use { raf ->
+      raf.setLength(ShareDiskInbox.MAX_TOTAL_INBOX_BYTES - 64L * 1024L)
+    }
+    val payload40k = ByteArray(40 * 1024) { (it and 0xFF).toByte() }
+    val readyBytes = java.util.concurrent.CountDownLatch(2)
+    val goBytes = java.util.concurrent.CountDownLatch(1)
+    val byteResults = java.util.concurrent.ConcurrentLinkedQueue<Boolean>()
+    val b1 = Thread {
+      val writerA = ShareDiskInbox(byteRaceDir)
+      readyBytes.countDown()
+      goBytes.await()
+      val res = writerA.writeBatch(
+        action = "android.intent.action.SEND",
+        mimeType = "image/png",
+        subject = "Byte Race A",
+        text = null,
+        streamUris = listOf("content://provider/a.png"),
+        streamBytes = mapOf("content://provider/a.png" to payload40k),
+        batchId = "byte-race-a",
+      )
+      byteResults.add(res != null)
+    }
+    val b2 = Thread {
+      val writerB = ShareDiskInbox(byteRaceDir)
+      readyBytes.countDown()
+      goBytes.await()
+      val res = writerB.writeBatch(
+        action = "android.intent.action.SEND",
+        mimeType = "image/png",
+        subject = "Byte Race B",
+        text = null,
+        streamUris = listOf("content://provider/b.png"),
+        streamBytes = mapOf("content://provider/b.png" to payload40k),
+        batchId = "byte-race-b",
+      )
+      byteResults.add(res != null)
+    }
+    b1.start()
+    b2.start()
+    readyBytes.await()
+    goBytes.countDown()
+    b1.join()
+    b2.join()
+
+    checkEq(byteResults.count { it }, 1, "seq31 concurrent 40 KiB attachments accept strictly 1 under 64 KiB budget")
+    val finalBytes = byteRaceDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    checkEq(
+      finalBytes <= ShareDiskInbox.MAX_TOTAL_INBOX_BYTES,
+      true,
+      "seq31 concurrent total recursive inbox bytes never exceed MAX_TOTAL_INBOX_BYTES",
+    )
+  } finally {
+    seq31Dir.deleteRecursively()
+  }
+
+  // Sequence 32: Lock-free hasPendingManifests(), stale unmanifested orphan sweep before 128 MiB
+  // quota accounting, and explicit ShareRejectReason Toast classification.
+  val seq32Dir = java.nio.file.Files.createTempDirectory("affine-share-inbox-seq32-").toFile()
+  try {
+    val inbox32Dir = java.io.File(seq32Dir, ShareDiskInbox.DEFAULT_DIR_NAME)
+    val inbox32 = ShareDiskInbox(inbox32Dir)
+    inbox32Dir.mkdirs()
+    checkEq(inbox32.hasPendingManifests(), false, "seq32 empty inbox hasPendingManifests is false")
+
+    // Leave 100 MiB crashed attachment + .tmp residue without a .manifest (older than grace window).
+    val staleOrphanBin = java.io.File(inbox32Dir, "crashed-batch-att-0.bin")
+    java.io.RandomAccessFile(staleOrphanBin, "rw").use { raf ->
+      raf.setLength(100L * 1024L * 1024L)
+    }
+    staleOrphanBin.setLastModified(1_000L)
+    val staleManifestTmp = java.io.File(inbox32Dir, "crashed-batch.manifest.tmp")
+    staleManifestTmp.writeBytes(byteArrayOf(1, 2, 3, 4))
+    staleManifestTmp.setLastModified(1_000L)
+
+    // A new 40 MiB PDF share would exceed 128 MiB if the 100 MiB orphan were not swept first.
+    val pdf40m = ByteArray(40 * 1024 * 1024)
+    pdf40m[0] = 0x25 // '%'
+    pdf40m[1] = 0x50 // 'P'
+    pdf40m[2] = 0x44 // 'D'
+    pdf40m[3] = 0x46 // 'F'
+    val recoveredWrite = inbox32.writeBatchWithStats(
+      action = "android.intent.action.SEND",
+      mimeType = "application/pdf",
+      subject = "Recovered Share",
+      text = null,
+      streamUris = listOf("content://provider/spec.pdf"),
+      streamBytes = mapOf("content://provider/spec.pdf" to pdf40m),
+      batchId = "seq32-recovered",
+      createdAtMs = 120_000L,
+    )
+    checkEq(recoveredWrite.batch != null, true, "seq32 stale 100 MiB orphan swept before 128 MiB quota check")
+    checkEq(
+      recoveredWrite.rejectReason,
+      ShareDiskInbox.ShareRejectReason.NONE,
+      "seq32 accepted batch reports ShareRejectReason.NONE",
+    )
+    checkEq(staleOrphanBin.exists(), false, "seq32 stale unmanifested -att-0.bin removed")
+    checkEq(staleManifestTmp.exists(), false, "seq32 stale .manifest.tmp removed")
+    checkEq(inbox32.hasPendingManifests(), true, "seq32 lock-free hasPendingManifests is true after commit")
+
+    // Verify ShareRejectReason classification: unsupported MIME, oversize (>64 MiB), and quota exceeded (>128 MiB).
+    val unsupportedRes = inbox32.writeBatchWithStats(
+      action = "android.intent.action.SEND",
+      mimeType = "application/x-msdownload",
+      subject = "Unsupported",
+      text = null,
+      streamUris = listOf("content://provider/app.exe"),
+      streamBytes = mapOf("content://provider/app.exe" to byteArrayOf(1, 2, 3)),
+      batchId = "seq32-unsupported",
+      createdAtMs = 121_000L,
+    )
+    checkEq(unsupportedRes.batch, null, "seq32 unsupported payload rejected")
+    checkEq(
+      unsupportedRes.rejectReason,
+      ShareDiskInbox.ShareRejectReason.UNSUPPORTED_PAYLOAD,
+      "seq32 unsupported MIME classified as UNSUPPORTED_PAYLOAD",
+    )
+
+    val oversizeRes = inbox32.writeBatchWithStats(
+      action = "android.intent.action.SEND",
+      mimeType = "application/pdf",
+      subject = "Oversize",
+      text = null,
+      streamUris = emptyList(),
+      streamBytes = emptyMap(),
+      preOversizeCount = 1,
+      batchId = "seq32-oversize",
+      createdAtMs = 122_000L,
+    )
+    checkEq(oversizeRes.batch, null, "seq32 oversize payload rejected")
+    checkEq(
+      oversizeRes.rejectReason,
+      ShareDiskInbox.ShareRejectReason.OVERSIZE_ITEM,
+      "seq32 >64 MiB stream classified as OVERSIZE_ITEM",
+    )
+
+    // Fill another 60 MiB + 40 MiB -> second 60 MiB exceeds 128 MiB (40 + 60 + 60 > 128) -> QUOTA_EXCEEDED!
+    val pdf60m = ByteArray(60 * 1024 * 1024)
+    val secondAccepted = inbox32.writeBatchWithStats(
+      action = "android.intent.action.SEND",
+      mimeType = "application/pdf",
+      subject = "Second PDF",
+      text = null,
+      streamUris = listOf("content://provider/second.pdf"),
+      streamBytes = mapOf("content://provider/second.pdf" to pdf60m),
+      batchId = "seq32-second",
+      createdAtMs = 123_000L,
+    )
+    checkEq(secondAccepted.batch != null, true, "seq32 40 MiB + 60 MiB fits within 128 MiB inbox cap")
+    val quotaRes = inbox32.writeBatchWithStats(
+      action = "android.intent.action.SEND",
+      mimeType = "application/pdf",
+      subject = "Quota Overflow",
+      text = null,
+      streamUris = listOf("content://provider/third.pdf"),
+      streamBytes = mapOf("content://provider/third.pdf" to pdf60m),
+      batchId = "seq32-quota",
+      createdAtMs = 124_000L,
+    )
+    checkEq(quotaRes.batch, null, "seq32 third 60 MiB batch rejected at 128 MiB cap")
+    checkEq(
+      quotaRes.rejectReason,
+      ShareDiskInbox.ShareRejectReason.QUOTA_EXCEEDED,
+      "seq32 128 MiB cap overflow classified as QUOTA_EXCEEDED",
+    )
+    checkEq(
+      ShareReceiverActivity.toastMessageForFailure(ShareDiskInbox.ShareRejectReason.QUOTA_EXCEEDED) !=
+        ShareReceiverActivity.toastMessageForFailure(ShareDiskInbox.ShareRejectReason.OVERSIZE_ITEM),
+      true,
+      "seq32 ShareReceiverActivity surfaces distinct Toast copy for quota vs oversize",
+    )
+  } finally {
+    seq32Dir.deleteRecursively()
+  }
+
+  println("Kotlin JNI Android host parity check passed (32/32 sequences)")
 }

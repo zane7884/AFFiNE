@@ -717,7 +717,9 @@ impl PlaygroundView {
                                 &surface_id,
                                 &stroke_id_clone,
                                 "color",
-                                SessionValue::Any(Any::String(stroke_color.clone())),
+                                SessionValue::Any(
+                                    super::element_toolbar::stroke_token_to_wire_any(&stroke_color),
+                                ),
                                 now_ms,
                             )?;
                             page.set_surface_element_field(

@@ -21,8 +21,26 @@ import java.util.concurrent.Executors
  * so Recents never retains or replays a duplicate AFFiNE task.
  */
 class ShareReceiverActivity : Activity() {
+  companion object {
+    private val sharedWorkerExecutor: ExecutorService =
+      Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "affine-share-receiver").apply { isDaemon = true }
+      }
+
+    fun toastMessageForFailure(reason: ShareDiskInbox.ShareRejectReason): String = when (reason) {
+      ShareDiskInbox.ShareRejectReason.QUOTA_EXCEEDED ->
+        "AFFiNE share inbox is full (open AFFiNE to finish importing pending shares)"
+      ShareDiskInbox.ShareRejectReason.OVERSIZE_ITEM ->
+        "Shared item exceeds the 64 MB attachment limit"
+      ShareDiskInbox.ShareRejectReason.STORAGE_UNAVAILABLE ->
+        "Unable to save shared content to local storage"
+      ShareDiskInbox.ShareRejectReason.UNSUPPORTED_PAYLOAD,
+      ShareDiskInbox.ShareRejectReason.NONE,
+      -> "Unsupported shared content format"
+    }
+  }
+
   private val mainHandler = Handler(Looper.getMainLooper())
-  private val workerExecutor: ExecutorService = Executors.newSingleThreadExecutor()
   private var inFlightTasks = 0
 
   @Suppress("DEPRECATION")
@@ -40,11 +58,6 @@ class ShareReceiverActivity : Activity() {
     super.onNewIntent(intent)
     setIntent(intent)
     handleShareIntent(intent)
-  }
-
-  override fun onDestroy() {
-    workerExecutor.shutdown()
-    super.onDestroy()
   }
 
   private fun handleShareIntent(incoming: Intent?) {
@@ -74,9 +87,10 @@ class ShareReceiverActivity : Activity() {
     inFlightTasks += 1
     val appCtx = applicationContext
     val inboxDir = File(filesDir, ShareDiskInbox.DEFAULT_DIR_NAME)
-    workerExecutor.execute {
-      val resolver = contentResolver
-      val streamBytes = ShareIntentBridge.resolveStreamBytesStatic(resolver, uris)
+    val resolver = appCtx.contentResolver
+    sharedWorkerExecutor.execute {
+      val resolvedStreams = ShareIntentBridge.resolveStreamsWithStatsStatic(resolver, uris)
+      val streamBytes = resolvedStreams.bytesByUri
       val streamMimes = LinkedHashMap<String, String>()
       for (uri in uris) {
         val resolvedType = runCatching { resolver.getType(uri) }.getOrNull()
@@ -92,6 +106,7 @@ class ShareReceiverActivity : Activity() {
         streamUris = uris.map { it.toString() },
         streamBytes = streamBytes,
         streamMimeTypes = streamMimes,
+        preOversizeCount = resolvedStreams.oversizeCount,
       )
       mainHandler.post {
         inFlightTasks = (inFlightTasks - 1).coerceAtLeast(0)
@@ -99,7 +114,7 @@ class ShareReceiverActivity : Activity() {
         if (batch == null) {
           Toast.makeText(
             appCtx,
-            "Unable to import shared content (unsupported format or exceeds 64 MB)",
+            toastMessageForFailure(writeResult.rejectReason),
             Toast.LENGTH_SHORT,
           ).show()
           if (inFlightTasks == 0) {
@@ -114,7 +129,7 @@ class ShareReceiverActivity : Activity() {
             Toast.LENGTH_SHORT,
           ).show()
         }
-        val forward = Intent(this@ShareReceiverActivity, MainActivity::class.java).apply {
+        val forward = Intent(appCtx, MainActivity::class.java).apply {
           addFlags(
             Intent.FLAG_ACTIVITY_NEW_TASK or
               Intent.FLAG_ACTIVITY_SINGLE_TOP or
@@ -122,7 +137,7 @@ class ShareReceiverActivity : Activity() {
           )
           putExtra(ShareIntentBridge.EXTRA_FROM_SHARE_RECEIVER, batch.batchId)
         }
-        startActivity(forward)
+        appCtx.startActivity(forward)
         if (inFlightTasks == 0) {
           finishSilently()
         }

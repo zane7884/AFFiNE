@@ -321,6 +321,7 @@ object NativeBridge {
   external fun nativeSetFormFactor(handle: Long, smallestWidthDp: Int)
   external fun nativeIsEdgelessReadonly(handle: Long): Boolean
   external fun nativeIsDatabaseReadonly(handle: Long): Boolean
+  external fun nativeIsPageReadonly(handle: Long): Boolean
   external fun nativeSetEditorMode(handle: Long, modeCode: Int)
   external fun nativeOnTouchEvent(
     handle: Long,
@@ -2977,6 +2978,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
   private var frameCallbackPosted: Boolean = false
   private var surfaceReady: Boolean = false
   private var bootstrapCompleted: Boolean = false
+  private var bootstrapInFlight: Boolean = false
+  private var bootstrapGeneration: Long = 0L
+  private var autoBootstrapRetries: Int = 0
+  private val maxAutoBootstrapRetries: Int = 3
+  private var lastObservedPageReadonly: Boolean = false
+  private val bootstrapRetryExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+    Thread(runnable, "affine-bootstrap-retry").apply { isDaemon = true }
+  }
   private var backCallback: OnBackInvokedCallback? = null
   private val mainHandler = Handler(Looper.getMainLooper())
   private var lastWantsKeyboard: Boolean = false
@@ -3237,9 +3246,16 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
       filesDirProvider = { filesDir.absolutePath },
     )
     shareIntentBridge = ShareIntentBridge(handleProvider = { nativeHandle })
+    bootstrapInFlight = true
+    val initialGen = ++bootstrapGeneration
     bootstrapCoordinator.start(LegacyLocalStorageProbe(this)) { outcome ->
+      if (initialGen != bootstrapGeneration) return@start
+      bootstrapInFlight = false
       lastBootstrapOutcome = outcome
       bootstrapCompleted = true
+      if (outcome.isComplete) {
+        autoBootstrapRetries = 0
+      }
       drainPendingShareIntentIfReady()
       requestFrameAndSchedule()
     }
@@ -3248,12 +3264,20 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     setIntent(intent)
-    drainPendingShareIntentIfReady()
+    if (bootstrapCompleted && lastBootstrapOutcome?.isComplete != true) {
+      retryBootstrapIfNeeded(manual = false)
+    } else {
+      drainPendingShareIntentIfReady()
+    }
   }
 
   override fun onResume() {
     super.onResume()
-    drainPendingShareIntentIfReady()
+    if (bootstrapCompleted && lastBootstrapOutcome?.isComplete != true) {
+      retryBootstrapIfNeeded(manual = false)
+    } else {
+      drainPendingShareIntentIfReady()
+    }
   }
 
   private fun drainPendingShareIntentIfReady() {
@@ -3308,25 +3332,78 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
     )
   }
 
-  fun retryBootstrapIfNeeded(onComplete: (BootstrapOutcome) -> Unit = {}) {
+  fun retryBootstrapIfNeeded(
+    manual: Boolean = true,
+    onComplete: (BootstrapOutcome) -> Unit = {},
+  ) {
     if (nativeHandle == 0L) return
     val current = lastBootstrapOutcome
     if (current?.isComplete == true) {
+      autoBootstrapRetries = 0
       onComplete(current)
       return
     }
+    if (bootstrapInFlight) return
+    if (!manual) {
+      if (autoBootstrapRetries >= maxAutoBootstrapRetries) return
+      autoBootstrapRetries += 1
+    } else {
+      autoBootstrapRetries = 0
+    }
     if (current == null || !current.imported) {
-      bootstrapCoordinator.start(LegacyLocalStorageProbe(this)) { outcome ->
-        lastBootstrapOutcome = outcome
-        requestFrameAndSchedule()
-        onComplete(outcome)
+      bootstrapInFlight = true
+      val retryGen = ++bootstrapGeneration
+      try {
+        bootstrapCoordinator.start(LegacyLocalStorageProbe(this)) { outcome ->
+          if (retryGen != bootstrapGeneration) return@start
+          bootstrapInFlight = false
+          lastBootstrapOutcome = outcome
+          bootstrapCompleted = true
+          if (outcome.isComplete) {
+            autoBootstrapRetries = 0
+          }
+          drainPendingShareIntentIfReady()
+          requestFrameAndSchedule()
+          onComplete(outcome)
+        }
+      } catch (_: Throwable) {
+        if (retryGen == bootstrapGeneration) {
+          bootstrapInFlight = false
+        }
+        val fallback = current ?: BootstrapOutcome(
+          imported = false,
+          canCreateDefaultWorkspace = false,
+          connectedWorkspaceKeys = emptyList(),
+          failedWorkspaceIds = emptyList(),
+          preservedLocalWorkspaceRaw = null,
+        )
+        onComplete(fallback)
       }
       return
     }
-    val updated = bootstrapCoordinator.retryFailedWorkspaces(current)
-    lastBootstrapOutcome = updated
-    requestFrameAndSchedule()
-    onComplete(updated)
+    bootstrapInFlight = true
+    val retryGen = ++bootstrapGeneration
+    bootstrapRetryExecutor.execute {
+      var updated: BootstrapOutcome = current
+      try {
+        updated = bootstrapCoordinator.retryFailedWorkspaces(current)
+      } catch (_: Throwable) {
+        updated = current
+      } finally {
+        mainHandler.post {
+          if (retryGen == bootstrapGeneration) {
+            bootstrapInFlight = false
+            lastBootstrapOutcome = updated
+            if (updated.isComplete) {
+              autoBootstrapRetries = 0
+            }
+            drainPendingShareIntentIfReady()
+            requestFrameAndSchedule()
+          }
+          onComplete(updated)
+        }
+      }
+    }
   }
 
   override fun onStart() {
@@ -3369,6 +3446,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
     frameCallbackPosted = false
     if (!frameLoopActive || !surfaceReady || nativeHandle == 0L) return
     NativeBridge.nativeOnFrameTick(nativeHandle, frameTimeNanos)
+    val pageReadonlyNow = NativeBridge.nativeIsPageReadonly(nativeHandle)
+    if (lastObservedPageReadonly && !pageReadonlyNow) {
+      if (ShareDiskInbox(java.io.File(filesDir, ShareDiskInbox.DEFAULT_DIR_NAME)).hasPendingManifests()) {
+        drainPendingShareIntentIfReady()
+      }
+    }
+    lastObservedPageReadonly = pageReadonlyNow
     drainPendingOpenUrl(this, nativeHandle)
     syncStatusBarAppearance()
     syncSystemImeFromEditor()

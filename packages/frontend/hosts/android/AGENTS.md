@@ -37,7 +37,7 @@ CARGO_ENCODED_RUSTFLAGS="" cargo build --locked -p affine-android-host --feature
 CARGO_ENCODED_RUSTFLAGS="" cargo check --locked -p affine-android-host --target aarch64-linux-android
 ```
 
-To run the 22-sequence Kotlin-to-JNI parity harness on a host with `kotlinc` and `ANDROID_HOME`:
+To run the 32-sequence Kotlin-to-JNI parity harness on a host with `kotlinc` and `ANDROID_HOME`:
 
 ```sh
 kotlinc -classpath "$ANDROID_JAR" -d /tmp/affine-android-kotlin \

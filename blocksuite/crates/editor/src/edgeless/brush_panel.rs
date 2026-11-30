@@ -14,8 +14,9 @@ use super::{EDGELESS_VIEWPORT_ID, EdgelessToolbarHost, STROKE_PALETTE};
 pub const BRUSH_WIDTH_TIERS: [f64; 5] = [2.0, 4.0, 6.0, 8.0, 12.0];
 /// Preset highlighter line widths in world pixels.
 pub const HIGHLIGHTER_WIDTH_TIERS: [f64; 4] = [16.0, 22.0, 28.0, 36.0];
-/// Default brush color token.
-pub const DEFAULT_BRUSH_COLOR: &str = "--affine-palette-line-black";
+/// Default brush color token (`DefaultTheme.black = getColorByKey('edgeless/palette/black')`,
+/// dark ink on light canvas and bright ink on dark canvas).
+pub const DEFAULT_BRUSH_COLOR: &str = "--affine-v2-edgeless-palette-black";
 /// Default highlighter color token.
 pub const DEFAULT_HIGHLIGHTER_COLOR: &str = "--affine-palette-line-blue";
 
@@ -116,6 +117,13 @@ pub(super) fn build_brush_panel<V: EdgelessToolbarHost>(
                         move |bounds, _, window, _| {
                             let inset = 4.0;
                             let side = (f32::from(bounds.size.width) - 2.0 * inset).max(10.0);
+                            let ring_col = if selected {
+                                brand
+                            } else if theme == PlaygroundTheme::Dark && display_color.l < 0.25 {
+                                ui::hsla(0.0, 0.0, 1.0, 0.38)
+                            } else {
+                                border_col
+                            };
                             window.paint_quad(ui::quad(
                                 Bounds::new(
                                     point(bounds.origin.x + px(inset), bounds.origin.y + px(inset)),
@@ -124,7 +132,7 @@ pub(super) fn build_brush_panel<V: EdgelessToolbarHost>(
                                 Corners::all(px(side * 0.5)),
                                 display_color,
                                 Edges::all(px(if selected { 2.0 } else { 1.0 })),
-                                if selected { brand } else { border_col },
+                                ring_col,
                                 BorderStyle::Solid,
                             ));
                         },

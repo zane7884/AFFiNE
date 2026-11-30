@@ -7,7 +7,7 @@ mod summary;
 mod widgets;
 
 pub use render::build_edgeless_element_toolbar;
-pub use summary::summarize_element_toolbar;
+pub use summary::{summarize_element_toolbar, sync_selection_from_snapshot};
 
 use blocksuite_playground_doc::read::{
     ConnectorMode, EndpointStyle, MindmapLayoutType, MindmapStyle, StrokeStyle, TextAlign,
@@ -15,8 +15,9 @@ use blocksuite_playground_doc::read::{
 use ui::{Context, Hsla, Window};
 
 use super::{
-    EDGELESS_VIEWPORT_ID, EdgelessAuthoringState, EdgelessCamera, ShapePreset, SpatialItemKind,
-    note_shadow_type, prop_bool, resolve_edgeless_color,
+    EDGELESS_VIEWPORT_ID, EdgelessAuthoringState, EdgelessCamera, ShapePreset, SpatialItemInfo,
+    SpatialItemKind, WorldRect, note_scale, note_shadow_type, parse_xywh, prop_bool, prop_f32,
+    resolve_edgeless_color,
 };
 
 /// BlockSuite standard shape/note/frame fill palette tokens.
@@ -31,7 +32,7 @@ pub const FILL_PALETTE: [(&str, &str); 6] = [
 
 /// BlockSuite standard line/stroke/text palette tokens.
 pub const STROKE_PALETTE: [(&str, &str); 6] = [
-    ("black", "--affine-palette-line-black"),
+    ("black", "--affine-v2-edgeless-palette-black"),
     ("blue", "--affine-palette-line-blue"),
     ("green", "--affine-palette-line-green"),
     ("red", "--affine-palette-line-red"),

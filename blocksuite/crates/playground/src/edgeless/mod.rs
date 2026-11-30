@@ -6,6 +6,8 @@ mod commit;
 mod connector_edit;
 mod copy_cut;
 #[cfg(test)]
+mod edgeless_element_toolbar_tests;
+#[cfg(test)]
 mod edgeless_guards_tests;
 #[cfg(test)]
 mod edgeless_toolbar_tests;

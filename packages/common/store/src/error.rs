@@ -42,4 +42,34 @@ pub enum StoreError {
     Migrate(#[from] sqlx::migrate::MigrateError),
 }
 
+impl StoreError {
+    /// Returns `true` when this error reflects a SQLite read-only / `-shm` open failure
+    /// (`SQLITE_CANTOPEN` = 14, `SQLITE_READONLY` = 8, `SQLITE_IOERR` = 10, extended codes,
+    /// or OS `PermissionDenied` / `ReadOnlyFilesystem`).
+    #[cfg(not(target_family = "wasm"))]
+    pub fn is_readonly_shm_open_error(&self) -> bool {
+        let Self::Sqlx(sqlx_err) = self else {
+            return false;
+        };
+        match sqlx_err {
+            sqlx::Error::Database(db_err) => {
+                if let Some(code) = db_err.code() {
+                    if let Ok(num) = code.parse::<u32>() {
+                        let primary = num & 0xFF;
+                        if matches!(primary, 8 | 10 | 14) {
+                            return true;
+                        }
+                    }
+                }
+                false
+            }
+            sqlx::Error::Io(io_err) => matches!(
+                io_err.kind(),
+                std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+            ),
+            _ => false,
+        }
+    }
+}
+
 pub type StoreResult<T> = Result<T, StoreError>;

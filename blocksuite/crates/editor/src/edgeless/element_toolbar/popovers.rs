@@ -176,6 +176,11 @@ pub(super) fn build_color_picker_pill<V: EdgelessElementToolbarHost>(
                         move |bounds, _, window, _| {
                             let inset = 3.0;
                             let side = (f32::from(bounds.size.width) - 2.0 * inset).max(12.0);
+                            let ring_col = if theme == PlaygroundTheme::Dark && color.l < 0.25 {
+                                ui::hsla(0.0, 0.0, 1.0, 0.38)
+                            } else {
+                                border_col
+                            };
                             window.paint_quad(ui::quad(
                                 Bounds::new(
                                     point(bounds.origin.x + px(inset), bounds.origin.y + px(inset)),
@@ -184,7 +189,7 @@ pub(super) fn build_color_picker_pill<V: EdgelessElementToolbarHost>(
                                 Corners::all(px(side * 0.5)),
                                 color,
                                 Edges::all(px(1.0)),
-                                border_col,
+                                ring_col,
                                 BorderStyle::Solid,
                             ));
                         },
