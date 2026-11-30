@@ -238,6 +238,7 @@ pub struct PlaygroundView {
     pub(crate) failed_pdf_blobs: BTreeSet<(String, usize)>,
     /// Active 0-based page index for each embedded PDF attachment block id.
     pub(crate) pdf_page_indices: HashMap<String, usize>,
+    pub(crate) pdf_viewer: overlays::PdfViewerOverlay,
     /// Whether the user explicitly dismissed the mobile keyboard toolbar for the current focus.
     pub(crate) keyboard_toolbar_dismissed: bool,
     /// Cached per-frame software-keyboard and bottom safe-area insets (logical px).
@@ -408,6 +409,7 @@ impl PlaygroundView {
             pdf_preview_keys: HashMap::new(),
             failed_pdf_blobs: BTreeSet::new(),
             pdf_page_indices: HashMap::new(),
+            pdf_viewer: Default::default(),
             keyboard_toolbar_dismissed: false,
             ime_insets: chrome::ImeInsetsState::default(),
             table_cell: None,

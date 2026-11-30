@@ -171,6 +171,7 @@ impl Overlays {
                         self.open_toolbar().and_then(|toolbar| toolbar.rect),
                         self.open_toolbar().and_then(|toolbar| toolbar.submenu_rect),
                         self.image_toolbar_rect,
+                        self.attachment_toolbar_rect,
                         self.bookmark_toolbar_rect,
                         self.callout_toolbar_rect,
                         self.callout_icon_picker_rect,
@@ -583,6 +584,9 @@ impl Overlays {
             | OverlayEvent::FocusTableCell { .. }
             | OverlayEvent::TableCellMouseDown { .. }
             | OverlayEvent::AttachmentPdfPage { .. }
+            | OverlayEvent::SelectAttachmentBlock(_)
+            | OverlayEvent::AttachmentToolbarAction { .. }
+            | OverlayEvent::PdfViewer(_)
             | OverlayEvent::OpenEmbedDoc { .. }
             | OverlayEvent::JumpToSurfaceRef { .. }
             | OverlayEvent::LongPressWord { .. }

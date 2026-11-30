@@ -622,6 +622,11 @@ impl PlaygroundView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.pdf_viewer_key_down(e, cx) {
+            w.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         if self.touch_selection_menu_open {
             self.touch_selection_menu_open = false;
             cx.notify();

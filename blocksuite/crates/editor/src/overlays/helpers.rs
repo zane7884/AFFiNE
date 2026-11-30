@@ -520,6 +520,7 @@ impl Overlays {
         self.code_lang_picker = None;
         self.image_lightbox = None;
         self.image_toolbar_rect = None;
+        self.attachment_toolbar_rect = None;
         self.bookmark_toolbar_rect = None;
         self.callout_toolbar_rect = None;
         self.callout_icon_picker_block = None;

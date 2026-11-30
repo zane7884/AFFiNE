@@ -339,24 +339,120 @@ impl Overlays {
                     }
                 }
                 FlowKind::Attachment => {
+                    let selected = scene.selected_attachment_block == Some(block.block_id.as_str());
+                    let can_open_pdf_viewer = block.body.pdf_controls.is_some()
+                        || scene.snapshot.block(&block.block_id).is_some_and(|n| {
+                            matches!(
+                                &n.content,
+                                blocksuite_playground_doc::read::BlockContent::Attachment {
+                                    name,
+                                    mime_type,
+                                    source_id,
+                                    ..
+                                } if !source_id.is_empty()
+                                    && (mime_type.eq_ignore_ascii_case("application/pdf")
+                                        || name.to_ascii_lowercase().ends_with(".pdf"))
+                            )
+                        });
+                    if viewport.intersects(&rect) {
+                        let bid = block.block_id.clone();
+                        let mut card = place(viewport.to_local(&rect))
+                            .id(SharedString::from(format!(
+                                "attachment-card-{}",
+                                block.block_id
+                            )))
+                            .cursor_pointer()
+                            .when(selected, |el| {
+                                el.rounded(px(8.0)).border_2().border_color(palette.brand)
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |view, ev: &MouseDownEvent, w, cx| {
+                                    cx.stop_propagation();
+                                    let event = if can_open_pdf_viewer && ev.click_count >= 2 {
+                                        OverlayEvent::PdfViewer(PdfViewerEvent::Open {
+                                            block_id: bid.clone(),
+                                        })
+                                    } else {
+                                        OverlayEvent::SelectAttachmentBlock(bid.clone())
+                                    };
+                                    view.dispatch_overlay(event, w, cx);
+                                }),
+                            );
+                        if viewport.fully_visible(&rect) {
+                            card = card
+                                .snapshot(
+                                    SharedString::from(format!(
+                                        "{}.attachment_card",
+                                        block.snapshot_id
+                                    )),
+                                    Some(PAGE_SURFACE_ID),
+                                )
+                                .snapshot_focused(selected);
+                        }
+                        elements.push(card.into_any_element());
+                    }
                     if let Some(pdf) = block.body.pdf_controls {
-                        for (suffix, local_rect, delta, label) in [
-                            ("pdf_prev", pdf.prev, -1, "Prev"),
-                            ("pdf_next", pdf.next, 1, "Next"),
-                        ] {
-                            let target = local_rect.translated(rect.x, rect.y);
+                        let expand_hit = |r: FlowRect| -> FlowRect {
+                            if scene.form_factor.is_touch_form_factor() {
+                                let pad = ((44.0 - r.w).max(0.0) / 2.0).round();
+                                FlowRect::new(
+                                    r.x - pad,
+                                    r.y - pad,
+                                    r.w + 2.0 * pad,
+                                    r.h + 2.0 * pad,
+                                )
+                            } else {
+                                r
+                            }
+                        };
+                        let prev_disabled = pdf.page_index == 0;
+                        let next_disabled =
+                            pdf.page_count == 0 || pdf.page_index + 1 >= pdf.page_count;
+                        let controls = [
+                            (
+                                "pdf_prev",
+                                pdf.prev,
+                                prev_disabled,
+                                OverlayEvent::AttachmentPdfPage {
+                                    block_id: block.block_id.clone(),
+                                    delta: -1,
+                                },
+                                "Prev",
+                            ),
+                            (
+                                "pdf_next",
+                                pdf.next,
+                                next_disabled,
+                                OverlayEvent::AttachmentPdfPage {
+                                    block_id: block.block_id.clone(),
+                                    delta: 1,
+                                },
+                                "Next",
+                            ),
+                            (
+                                "pdf_peek",
+                                pdf.peek,
+                                false,
+                                OverlayEvent::PdfViewer(PdfViewerEvent::Open {
+                                    block_id: block.block_id.clone(),
+                                }),
+                                "CenterPeek",
+                            ),
+                        ];
+                        for (suffix, local_rect, disabled, event, label) in controls {
+                            let target = expand_hit(local_rect).translated(rect.x, rect.y);
                             if !viewport.intersects(&target) {
                                 continue;
                             }
-                            let event = OverlayEvent::AttachmentPdfPage {
-                                block_id: block.block_id.clone(),
-                                delta,
-                            };
                             let mut element = place(viewport.to_local(&target))
                                 .id(SharedString::from(format!("{suffix}-{}", block.block_id)))
-                                .cursor_pointer()
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(emit(cx, move |_: &ClickEvent| event.clone()));
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+                            if !disabled {
+                                element = element
+                                    .cursor_pointer()
+                                    .on_click(emit(cx, move |_: &ClickEvent| event.clone()));
+                            }
                             if viewport.fully_visible(&target) {
                                 element = element
                                     .snapshot(

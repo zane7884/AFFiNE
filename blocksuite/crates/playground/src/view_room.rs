@@ -324,6 +324,7 @@ impl PlaygroundView {
         if blob_arrived {
             let pdf_attachments = self.active_pdf_attachments();
             self.refresh_pdf_previews(&pdf_attachments);
+            self.refresh_pdf_viewer_pages();
         }
         cx.notify();
     }

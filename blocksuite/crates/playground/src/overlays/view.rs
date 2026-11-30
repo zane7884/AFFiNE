@@ -49,6 +49,7 @@ impl PlaygroundView {
     ) -> OverlayScene<'a> {
         let focused_code_block = self.focused_code_block_id(layout);
         let selected_image_block = self.selected_image_block_id(layout);
+        let selected_attachment_block = self.selected_attachment_block_id(layout);
         let selected_bookmark_block = self.selected_bookmark_block_id(layout);
         let selected_callout_block = self.selected_callout_block_id(layout);
         let selected_latex_block = self.selected_latex_block_id(layout);
@@ -67,6 +68,7 @@ impl PlaygroundView {
             form_factor: self.form_factor,
             focused_code_block,
             selected_image_block,
+            selected_attachment_block,
             selected_bookmark_block,
             selected_callout_block,
             selected_latex_block,
@@ -230,6 +232,7 @@ impl PlaygroundView {
                 return;
             }
             _ if self.handle_embed_and_code_event(&event, window, cx) => return,
+            _ if self.handle_attachment_and_pdf_viewer_event(&event, window, cx) => return,
             _ if self.handle_bookmark_and_callout_event(&event, window, cx) => return,
             _ if self.handle_context_menu_event(&event, window, cx) => return,
             _ if self.handle_linked_doc_event(&event, window, cx) => return,

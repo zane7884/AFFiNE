@@ -437,7 +437,12 @@ impl ui::Render for PlaygroundView {
         let viewport_height = (f32::from(viewport.height) - TOPBAR_HEIGHT)
             .max(0.0)
             .floor();
-        self.window_size = (viewport_width, f32::from(viewport.height).floor());
+        let new_window_size = (viewport_width, f32::from(viewport.height).floor());
+        let window_resized = self.window_size != new_window_size;
+        self.window_size = new_window_size;
+        if window_resized && self.pdf_viewer.is_open() {
+            self.refresh_pdf_viewer_pages();
+        }
 
         let presences = self.remote_presences(&palette);
         let switcher_left = ((viewport_width - PILL_WIDTH) / 2.0).floor().max(0.0);
@@ -490,6 +495,7 @@ impl ui::Render for PlaygroundView {
             window.layout_direction(),
             cx,
         ));
+        popovers.extend(self.render_pdf_viewer(&palette, window, cx));
 
         div()
             .relative()

@@ -421,6 +421,7 @@ impl PlaygroundView {
         // Commit any pending inline edit (table cell or Edgeless label) cleanly before switching modes.
         self.finish_inline_targets(InlineTargetEnd::CommitPreedit, Some(window), Some(cx));
         self.dismiss_all_database_authoring(None, cx);
+        self.pdf_viewer.close_modal();
         if self.edgeless.authoring.editing_spatial_block().is_some() {
             self.edgeless_commit_inline_edit(window, cx);
         }

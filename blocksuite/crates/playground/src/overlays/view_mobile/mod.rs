@@ -43,7 +43,6 @@ use ui::{Context, Window, point, px};
 
 use crate::{
     PlaygroundView,
-    block_flow::{PdfParseResult, parse_pdf_document, render_pdf_page},
     editor_session::{DocPoint, DocumentSelection, word_range},
 };
 
@@ -300,128 +299,6 @@ impl PlaygroundView {
         }
     }
 
-    fn step_attachment_pdf_page(&mut self, block_id: &str, delta: i32, cx: &mut Context<Self>) {
-        let Some(source_id) = self.snapshot.as_ref().and_then(|snap| {
-            snap.block(block_id).and_then(|node| match &node.content {
-                blocksuite_playground_doc::read::BlockContent::Attachment { source_id, .. } => {
-                    Some(source_id.clone())
-                }
-                _ => None,
-            })
-        }) else {
-            return;
-        };
-        let Some(bytes) = self.state.blobs.get(&source_id) else {
-            return;
-        };
-        let PdfParseResult::Ready(renderer) = parse_pdf_document(&source_id, bytes) else {
-            return;
-        };
-        let total = renderer.page_count();
-        if total == 0 {
-            return;
-        }
-        let current = self.pdf_page_indices.get(block_id).copied().unwrap_or(0) as i64;
-        let next = (current + i64::from(delta)).clamp(0, (total - 1) as i64) as usize;
-        // Persist target `next` before kicking off `render_pdf_page` so async Web Worker
-        // completion in `refresh_pdf_previews` lands on `next` instead of reverting to `0`.
-        self.pdf_page_indices.insert(block_id.to_string(), next);
-        if let Some(preview) = render_pdf_page(&renderer, next, 1.5) {
-            self.pdf_page_indices
-                .insert(block_id.to_string(), preview.page_index);
-            self.pdf_preview_keys
-                .insert(block_id.to_string(), (source_id, preview.page_index));
-            self.pdf_previews.insert(block_id.to_string(), preview);
-            crate::block_flow::bump_preview_revision();
-        }
-        cx.notify();
-    }
-
-    /// Collect all embedded PDF attachment `(block_id, source_id)` pairs in the active snapshot.
-    pub(crate) fn active_pdf_attachments(&self) -> Vec<(String, String)> {
-        let mut out = Vec::new();
-        for node in self
-            .snapshot
-            .iter()
-            .flat_map(|snapshot| snapshot.root.iter())
-            .flat_map(|root| root.walk())
-        {
-            if let blocksuite_playground_doc::read::BlockContent::Attachment {
-                name,
-                mime_type,
-                source_id,
-                embed: true,
-                ..
-            } = &node.content
-                && !source_id.is_empty()
-                && (mime_type.eq_ignore_ascii_case("application/pdf")
-                    || name.to_ascii_lowercase().ends_with(".pdf"))
-            {
-                out.push((node.id.clone(), source_id.clone()));
-            }
-        }
-        out
-    }
-
-    /// Refresh cached PDF attachment previews, immediately invalidating stale textures when
-    /// a block is removed or its `sourceId` changes.
-    pub(crate) fn refresh_pdf_previews(&mut self, pdf_attachments: &[(String, String)]) {
-        let active_pdf_map: std::collections::HashMap<&str, &str> = pdf_attachments
-            .iter()
-            .map(|(block_id, source_id)| (block_id.as_str(), source_id.as_str()))
-            .collect();
-        let stale_pdf_blocks: Vec<String> = self
-            .pdf_preview_keys
-            .iter()
-            .filter_map(|(block_id, (cached_source, _))| {
-                match active_pdf_map.get(block_id.as_str()) {
-                    Some(&current_source) if current_source == cached_source.as_str() => None,
-                    _ => Some(block_id.clone()),
-                }
-            })
-            .collect();
-        for block_id in stale_pdf_blocks {
-            self.pdf_previews.remove(&block_id);
-            self.pdf_preview_keys.remove(&block_id);
-            self.pdf_page_indices.remove(&block_id);
-            crate::block_flow::bump_preview_revision();
-        }
-        self.pdf_previews
-            .retain(|block_id, _| active_pdf_map.contains_key(block_id.as_str()));
-        self.pdf_page_indices
-            .retain(|block_id, _| active_pdf_map.contains_key(block_id.as_str()));
-        if crate::block_flow::can_render_pdf_pages() {
-            for (block_id, source_id) in pdf_attachments {
-                let page_idx = self.pdf_page_indices.get(block_id).copied().unwrap_or(0);
-                let cache_key = (source_id.clone(), page_idx);
-                let needs_render = !self.pdf_previews.contains_key(block_id)
-                    || self.pdf_preview_keys.get(block_id) != Some(&cache_key);
-                if needs_render && let Some(bytes) = self.state.blobs.get(source_id) {
-                    let fail_key = (source_id.clone(), bytes.len());
-                    if self.failed_pdf_blobs.contains(&fail_key) {
-                        continue;
-                    }
-                    match parse_pdf_document(source_id, bytes) {
-                        PdfParseResult::Ready(renderer) => {
-                            if let Some(preview) = render_pdf_page(&renderer, page_idx, 1.5) {
-                                let actual_idx = preview.page_index;
-                                self.pdf_page_indices.insert(block_id.clone(), actual_idx);
-                                self.pdf_preview_keys
-                                    .insert(block_id.clone(), (source_id.clone(), actual_idx));
-                                self.pdf_previews.insert(block_id.clone(), preview);
-                                crate::block_flow::bump_preview_revision();
-                            }
-                        }
-                        PdfParseResult::Pending => {}
-                        PdfParseResult::Invalid => {
-                            self.failed_pdf_blobs.insert(fail_key);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     /// Notify the view when the host software keyboard is explicitly shown or hidden.
     pub fn set_software_keyboard_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         if !visible {
@@ -661,6 +538,10 @@ impl PlaygroundView {
     /// Handle a platform Back button / predictive-back commit by closing the topmost
     /// sheet, modal, or transient overlay first. Returns `true` when consumed.
     pub fn handle_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.pdf_viewer.is_open() {
+            self.close_pdf_viewer(cx);
+            return true;
+        }
         if self.close_database_record_sheet(cx) {
             return true;
         }
@@ -774,6 +655,7 @@ impl PlaygroundView {
         self.edgeless_pan_fling = None;
         self.touch_selection_menu_open = false;
         self.database_record_sheet = None;
+        self.pdf_viewer.close_modal();
         self.pending_media_pick = None;
         self.cancel_image_resize_drag();
         self.scroll_y = 0.0;

@@ -11,6 +11,7 @@
 //! line, and nested children indent by [`CHILD_INDENT`]. Paragraph and list text is laid
 //! out and painted by [`RichParagraph`]; single-style labels use the plain [`InlineLayout`].
 
+mod attachment_block;
 mod blocks;
 mod body;
 mod code_preview;
@@ -27,6 +28,7 @@ mod surface_ref;
 mod table_block;
 mod viewport;
 
+pub use attachment_block::format_attachment_byte_size;
 pub use body::{
     AttachmentPdfControls, BlockBody, BlockPaint, CodeScroll, EmbedCardState, EquationDraft,
     FlowBlock, FlowInput, FlowKind, FlowLayout, FlowStats, FlowText, FlowTextLayout, FormFactor,

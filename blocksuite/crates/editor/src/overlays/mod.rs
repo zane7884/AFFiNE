@@ -4,6 +4,7 @@
 //! emitting `OverlayEffects` (single-undo-step `DocEdit`s, clipboard writes, and timers).
 //! Popovers mount at `>= 0.01` opacity while opening and drop listeners while fading out.
 
+mod attachment_toolbar;
 mod block_menu;
 mod bookmark_prompt;
 mod bookmark_toolbar;
@@ -24,6 +25,7 @@ mod paint_page;
 mod paint_popovers;
 mod paint_slash;
 mod paint_toolbar;
+mod pdf_viewer;
 mod scrollbar;
 mod slash;
 mod slash_items;
@@ -33,6 +35,7 @@ mod table_cell;
 mod toolbar;
 mod transform;
 
+pub use attachment_toolbar::AttachmentToolbarAction;
 pub use block_menu::{BLOCK_MENU_WIDTH, BlockMenuAction, BlockMenuState};
 pub use bookmark_prompt::{BookmarkPrompt, BookmarkPromptKind};
 pub use bookmark_toolbar::{BookmarkCardStyle, BookmarkToolbarAction};
@@ -78,6 +81,12 @@ pub use paint_page::{
     block_selection_visual_rects, block_text, bounding_rect, find_parent, shared_alignment,
 };
 pub use paint_popovers::{PlacedPopover, Placement, PopoverSide, place_popover};
+pub use pdf_viewer::{
+    PDF_THUMBNAIL_GAP, PDF_THUMBNAIL_PANEL_WIDTH, PDF_THUMBNAIL_WIDTH, PDF_VIEWER_LIST_PADDING,
+    PDF_VIEWER_PAGE_GAP, PdfPageSlot, PdfViewerEvent, PdfViewerLayout, PdfViewerState,
+    PdfViewerStatus, compute_pdf_thumbnail_layout, compute_pdf_viewer_layout,
+    current_page_for_scroll, fit_pdf_page_contain, scroll_y_for_page, visible_page_range,
+};
 pub use scrollbar::{
     SCROLLBAR_EDGE_INSET, SCROLLBAR_HIT_WIDTH, SCROLLBAR_MIN_THUMB, SCROLLBAR_VERTICAL_INSET,
     SCROLLBAR_WIDTH, ScrollbarDrag, ScrollbarMetrics, build_page_scrollbar,
@@ -498,11 +507,16 @@ pub enum OverlayEvent {
         click_count: usize,
         shift: bool,
     },
-    /// Step the active PDF page preview of an `affine:attachment` block by `delta` (`-1` / `+1`).
     AttachmentPdfPage {
         block_id: String,
         delta: i32,
     },
+    SelectAttachmentBlock(String),
+    AttachmentToolbarAction {
+        block_id: String,
+        action: AttachmentToolbarAction,
+    },
+    PdfViewer(PdfViewerEvent),
     /// Open the target document of an `affine:embed-linked-doc` or `affine:embed-synced-doc` card.
     OpenEmbedDoc {
         page_id: String,
@@ -579,8 +593,9 @@ pub struct OverlayScene<'a> {
     pub form_factor: crate::block_flow::FormFactor,
     /// Code block currently holding the caret or included in whole-block selection.
     pub focused_code_block: Option<&'a str>,
-    /// Single `affine:image` block currently selected in whole-block selection, if any.
     pub selected_image_block: Option<&'a str>,
+    /// Single `affine:attachment` block currently selected in whole-block selection, if any.
+    pub selected_attachment_block: Option<&'a str>,
     /// Single `affine:bookmark` block currently selected in whole-block selection, if any.
     pub selected_bookmark_block: Option<&'a str>,
     /// Single `affine:callout` block currently selected in whole-block selection, if any.
@@ -690,6 +705,7 @@ pub struct Overlays {
     pub(super) code_lang_picker: Option<CodeLangPicker>,
     pub(super) image_lightbox: Option<ImageLightboxState>,
     pub(super) image_toolbar_rect: Option<FlowRect>,
+    pub(super) attachment_toolbar_rect: Option<FlowRect>,
     pub(super) bookmark_toolbar_rect: Option<FlowRect>,
     pub(super) callout_toolbar_rect: Option<FlowRect>,
     pub(super) callout_icon_picker_block: Option<String>,
@@ -721,7 +737,6 @@ impl Overlays {
             window.request_animation_frame();
         }
     }
-
     /// Active `@` linked-document menu state, if open (not closing).
     pub fn linked_doc_menu(&self) -> Option<&LinkedDocMenuState> {
         self.linked_doc

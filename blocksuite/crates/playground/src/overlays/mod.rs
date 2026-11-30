@@ -9,8 +9,13 @@ mod view_format_bar;
 mod view_link_popup;
 mod view_linked_doc;
 mod view_mobile;
+mod view_pdf_viewer;
 pub use view_mobile::DatabaseRecordSheetState;
 pub(crate) use view_mobile::sha256_base64url;
+pub(crate) use view_pdf_viewer::{
+    GRABBER_DISMISS_THRESHOLD_PT, PDF_VIEWER_DESKTOP_HEADER_H, PDF_VIEWER_PHONE_GRABBER_H,
+    PDF_VIEWER_PHONE_HEADER_H, PdfViewerOverlay,
+};
 #[cfg(test)]
 mod tests_b6;
 #[cfg(test)]
@@ -25,6 +30,10 @@ mod tests_image_and_slash_media;
 mod tests_media_picker_and_touch;
 #[cfg(test)]
 mod tests_mouse_and_touch_resize;
+#[cfg(test)]
+mod tests_pdf_viewer;
+#[cfg(test)]
+mod tests_pdf_viewer_mobile;
 #[cfg(test)]
 mod tests_popovers_toolbars;
 #[cfg(test)]

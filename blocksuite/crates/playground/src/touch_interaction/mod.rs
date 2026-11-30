@@ -1,6 +1,7 @@
 //! Touch gesture handling: inertial flings, long-press drag selection & action capsule,
 //! expanded 44pt control hit targets, touch link/reference tap, and read-only Edgeless tap/selection.
 
+mod modal;
 mod selection;
 
 use blocksuite_playground_doc::schema::ListType;
@@ -43,23 +44,6 @@ impl PlaygroundView {
         self.edgeless_pan_fling = None;
     }
 
-    pub(crate) fn has_live_modal_touch_overlay(
-        &mut self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.database_record_sheet.is_some() {
-            if self.record_sheet_geometry(window).is_some() {
-                return true;
-            }
-            self.database_record_sheet = None;
-            cx.notify();
-        }
-        self.overlays.bookmark_prompt().is_some()
-            || self.overlays.equation_editor().is_some()
-            || self.overlays.link_field().is_some()
-    }
-
     pub(crate) fn handle_touch_gestures(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Invoked unconditionally at the start of `PlaygroundView::render` before any
         // `paint_image` call, draining retired GPU atlas tiles across frame boundaries.
@@ -81,106 +65,12 @@ impl PlaygroundView {
             None
         };
         let modal_open = sheet_geom.is_some()
+            || self.pdf_viewer.is_open()
             || self.overlays.bookmark_prompt().is_some()
             || self.overlays.equation_editor().is_some()
             || self.overlays.link_field().is_some();
         if self.active_touch_owner == TouchStrokeOwner::ModalOverlay || modal_open {
-            self.cancel_flings();
-            for gesture in window.take_touch_gestures() {
-                match gesture {
-                    TouchGesture::PanStart { origin, .. } => {
-                        self.active_touch_owner = TouchStrokeOwner::ModalOverlay;
-                        if let Some((sheet_left, sheet_top, sheet_w, _, _)) = sheet_geom {
-                            let (x, y) = (f32::from(origin.x), f32::from(origin.y));
-                            if let Some(s) = self.database_record_sheet.as_mut() {
-                                s.scroll_fling = None;
-                                let in_sheet_x = x >= sheet_left && x <= sheet_left + sheet_w;
-                                if in_sheet_x && y >= sheet_top && y <= sheet_top + 68.0 {
-                                    s.grabber_drag_start_y.get_or_insert(y);
-                                    s.touch_body_drag = false;
-                                } else if in_sheet_x && y > sheet_top + 68.0 {
-                                    s.grabber_drag_start_y = None;
-                                    s.touch_body_drag = true;
-                                } else {
-                                    s.grabber_drag_start_y = None;
-                                    s.touch_body_drag = false;
-                                }
-                            }
-                        }
-                    }
-                    TouchGesture::Tap { position, count: 1 } => {
-                        if let Some((sheet_left, sheet_top, sheet_w, _, _)) = sheet_geom {
-                            let (x, y) = (f32::from(position.x), f32::from(position.y));
-                            let outside =
-                                y < sheet_top || x < sheet_left || x > sheet_left + sheet_w;
-                            if outside {
-                                self.close_database_record_sheet(cx);
-                            }
-                        }
-                    }
-                    TouchGesture::PanUpdate { position, .. } => {
-                        let y = f32::from(position.y);
-                        let start_y = self
-                            .database_record_sheet
-                            .as_ref()
-                            .and_then(|s| s.grabber_drag_start_y);
-                        if let Some(y0) = start_y
-                            && y - y0 >= 56.0
-                        {
-                            self.close_database_record_sheet(cx);
-                        }
-                    }
-                    TouchGesture::PanEnd {
-                        position,
-                        velocity,
-                        cancelled,
-                        ..
-                    } => {
-                        self.touch_scroll_axis_lock = None;
-                        let y = f32::from(position.y);
-                        let vy = f32::from(velocity.y);
-                        let header_start = self
-                            .database_record_sheet
-                            .as_mut()
-                            .and_then(|s| s.grabber_drag_start_y.take());
-                        let was_body = self
-                            .database_record_sheet
-                            .as_mut()
-                            .is_some_and(|s| std::mem::take(&mut s.touch_body_drag));
-                        if let Some(y0) = header_start {
-                            if !cancelled && y - y0 >= 56.0 {
-                                self.close_database_record_sheet(cx);
-                            }
-                        } else if was_body
-                            && !cancelled
-                            && vy.abs() >= FLING_MIN_VELOCITY
-                            && let Some((_, _, _, _, max_scroll)) = sheet_geom
-                            && max_scroll > 0.0
-                            && let Some(s) = self.database_record_sheet.as_mut()
-                        {
-                            s.scroll_fling = Some(InertialDecay::new(
-                                f64::from(s.scroll_y),
-                                -f64::from(vy),
-                                FLING_FRICTION,
-                                now_ms,
-                            ));
-                            window.request_animation_frame();
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            if window.active_touch_count() == 0 {
-                if self.active_touch_owner == TouchStrokeOwner::ImageResize
-                    && self.image_resize_drag.is_some()
-                {
-                    self.cancel_image_resize_drag();
-                    cx.notify();
-                }
-                self.touch_long_press_anchor = None;
-                self.touch_scroll_axis_lock = None;
-                self.active_touch_owner = TouchStrokeOwner::None;
-            }
+            self.handle_modal_touch_gestures(sheet_geom, now_ms, window, cx);
             return;
         }
         for gesture in window.take_touch_gestures() {

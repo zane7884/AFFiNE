@@ -168,11 +168,14 @@ pub struct FlowText {
     pub layout: FlowTextLayout,
 }
 
-/// Interactive Prev/Next hit targets of an embedded PDF attachment block, relative to the block.
+/// Interactive Prev/Next/CenterPeek hit targets and geometry of an embedded PDF attachment block.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AttachmentPdfControls {
+    pub canvas: FlowRect,
+    pub page_rect: FlowRect,
     pub prev: FlowRect,
     pub next: FlowRect,
+    pub peek: FlowRect,
     pub page_index: usize,
     pub page_count: usize,
 }

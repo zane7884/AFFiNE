@@ -585,6 +585,7 @@ impl PlaygroundView {
         self.pdf_preview_keys.clear();
         self.failed_pdf_blobs.clear();
         self.pdf_page_indices.clear();
+        self.pdf_viewer.clear();
         self.keyboard_toolbar_dismissed = false;
         self.ime_insets = crate::chrome::ImeInsetsState::default();
         self.last_opened_embed_doc = None;

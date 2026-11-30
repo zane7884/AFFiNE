@@ -266,6 +266,7 @@ fn notify_active_view(refresh_pdf: bool) {
                     if refresh_pdf {
                         let attachments = view.active_pdf_attachments();
                         view.refresh_pdf_previews(&attachments);
+                        view.refresh_pdf_viewer_pages();
                     }
                     cx.notify();
                 });

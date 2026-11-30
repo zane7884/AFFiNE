@@ -104,6 +104,7 @@ impl Overlays {
         let mut elements = Vec::new();
         elements.extend(self.render_toolbar(scene, palette, now_ms, window, cx));
         elements.extend(self.render_image_toolbar(scene, palette, cx));
+        elements.extend(self.render_attachment_toolbar(scene, palette, cx));
         elements.extend(self.render_bookmark_toolbar(scene, palette, cx));
         elements.extend(self.render_callout_toolbar(scene, palette, cx));
         elements.extend(self.render_code_lang_picker(scene, palette, now_ms, window, cx));

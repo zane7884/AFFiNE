@@ -8,6 +8,7 @@ mod edgeless_selection_evidence;
 mod embed_preview_evidence;
 mod fps;
 mod media_evidence;
+mod pdf_parity_evidence;
 mod probes;
 mod render;
 mod s3_evidence;
@@ -535,6 +536,14 @@ fn main() -> Result<()> {
             );
             let prefix = args.next().unwrap_or_else(|| "after".to_string());
             edgeless_selection_evidence::render_edgeless_selection_evidence(&out_dir, &prefix)
+        }
+        "render-pdf-parity-evidence" => {
+            let out_dir = PathBuf::from(
+                args.next()
+                    .context("render-pdf-parity-evidence requires an output directory")?,
+            );
+            let mode = args.next().unwrap_or_else(|| "after".to_string());
+            pdf_parity_evidence::render_pdf_parity_evidence(&out_dir, &mode)
         }
         "record-edgeless-demo" => record_edgeless_demo(
             args.next()
