@@ -37,8 +37,8 @@ sha2 = "0.10"
 thiserror.workspace = true
 ttf-parser.workspace = true
 
-# Mermaid (all 35 diagram families on Dagre and Cytoscape; ELK disabled)
-merman = { version = "0.11.0", default-features = false, features = ["all-diagrams", "svg", "layout-cytoscape"], optional = true }
+# Mermaid (all 35 diagram families with Dagre, ELK, and Cytoscape layouts)
+merman = { version = "0.11.0", default-features = false, features = ["all-diagrams", "svg", "layout-elk", "layout-cytoscape"], optional = true }
 
 # LaTeX Math (pure in-memory RaTeX parser/layout + embedded KaTeX TTF bytes, zero ratex-unicode-font)
 ratex-parser = { version = "0.1.16", optional = true }

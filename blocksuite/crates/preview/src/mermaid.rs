@@ -1159,4 +1159,222 @@ mod tests {
             Err(PreviewError::EmptyInput)
         ));
     }
+
+    #[test]
+    fn elk_layout_produces_distinct_orthogonal_routing_from_dagre() {
+        let pool = build_test_font_pool();
+        let renderer = MermaidRenderer::new();
+        let opts = MermaidOptions {
+            today: PreviewDate::new(2026, 1, 3),
+            timezone_offset_minutes: 0,
+            diagram_id: Some("elk-check".to_string()),
+            viewbox_padding: 8.0,
+            theme: Some(MermaidTheme::Light),
+        };
+        let body = concat!(
+            "flowchart LR\n",
+            "  subgraph Ingress\n",
+            "    A[Gateway] --> B[Auth]\n",
+            "    A --> C[Router]\n",
+            "  end\n",
+            "  subgraph Workers\n",
+            "    B --> D[Planner]\n",
+            "    C --> D\n",
+            "    C --> E[Renderer]\n",
+            "    D --> F[Cache]\n",
+            "    E --> F\n",
+            "  end\n",
+            "  F --> G[Client]\n",
+            "  B --> G\n",
+        );
+        let dagre_src = format!("---\nconfig:\n  layout: dagre\n---\n{body}");
+        let elk_src = format!("---\nconfig:\n  layout: elk\n---\n{body}");
+
+        let dagre_svg = renderer
+            .render_svg_with_fonts(&dagre_src, &opts, &pool)
+            .expect("dagre flowchart must render");
+        let elk_svg = renderer
+            .render_svg_with_fonts(&elk_src, &opts, &pool)
+            .expect("elk flowchart must render");
+        let elk_svg_repeat = renderer
+            .render_svg_with_fonts(&elk_src, &opts, &pool)
+            .expect("elk flowchart second render must succeed");
+
+        assert!(elk_svg.contains("<svg"), "elk output must be valid SVG");
+        assert!(
+            !elk_svg.contains("<foreignObject"),
+            "elk output must not emit forbidden <foreignObject>"
+        );
+        assert_eq!(
+            elk_svg, elk_svg_repeat,
+            "elk layout must be deterministic across repeated renders"
+        );
+        assert_ne!(
+            elk_svg, dagre_svg,
+            "layout: elk must route differently from layout: dagre"
+        );
+
+        // Extract `d="..."` from directed edge `<path ... marker-end=...>` elements
+        // and verify orthogonal geometry: ELK emits axis-aligned M/L segments with
+        // optional 90-degree Q corner fillets (both tangents axis-aligned, zero C
+        // cubic Beziers), whereas Dagre emits cubic Bezier curves or diagonal edges.
+        fn extract_edge_path_ds(svg: &str) -> Vec<&str> {
+            let mut ds = Vec::new();
+            let mut rest = svg;
+            while let Some(pos) = rest.find("<path ") {
+                rest = &rest[pos..];
+                let Some(end) = rest.find('>') else { break };
+                let tag = &rest[..=end];
+                rest = &rest[end + 1..];
+                if !tag.contains("marker-end=") {
+                    continue;
+                }
+                if let Some(d_pos) = tag.find(" d=\"") {
+                    let after = &tag[d_pos + 4..];
+                    if let Some(q_end) = after.find('"') {
+                        ds.push(&after[..q_end]);
+                    }
+                }
+            }
+            ds
+        }
+
+        fn is_axis_aligned(a: (f64, f64), b: (f64, f64)) -> bool {
+            (b.0 - a.0).abs() <= 1e-2 || (b.1 - a.1).abs() <= 1e-2
+        }
+
+        fn is_orthogonal_elk_edge(d: &str) -> bool {
+            let mut has_segment = false;
+            let mut prev: Option<(f64, f64)> = None;
+            let mut chars = d.chars().peekable();
+            let mut cmd = '\0';
+
+            let skip_ws_comma = |it: &mut std::iter::Peekable<std::str::Chars<'_>>| {
+                while let Some(&c) = it.peek() {
+                    if c.is_ascii_whitespace() || c == ',' {
+                        it.next();
+                    } else {
+                        break;
+                    }
+                }
+            };
+            let read_num = |it: &mut std::iter::Peekable<std::str::Chars<'_>>| -> Option<f64> {
+                skip_ws_comma(it);
+                let mut buf = String::new();
+                while let Some(&c) = it.peek() {
+                    if c.is_ascii_digit()
+                        || c == '.'
+                        || c == '-'
+                        || c == '+'
+                        || c == 'e'
+                        || c == 'E'
+                    {
+                        if (c == '-' || c == '+') && !buf.is_empty() && !buf.ends_with(['e', 'E']) {
+                            break;
+                        }
+                        buf.push(c);
+                        it.next();
+                    } else {
+                        break;
+                    }
+                }
+                buf.parse::<f64>().ok()
+            };
+
+            loop {
+                skip_ws_comma(&mut chars);
+                let Some(&peek) = chars.peek() else { break };
+                if peek.is_ascii_alphabetic() {
+                    cmd = chars.next().unwrap();
+                }
+                match cmd {
+                    'M' | 'L' => {
+                        let (Some(x), Some(y)) = (read_num(&mut chars), read_num(&mut chars))
+                        else {
+                            return false;
+                        };
+                        if cmd == 'L' {
+                            if let Some(p) = prev {
+                                has_segment = true;
+                                if !is_axis_aligned(p, (x, y)) {
+                                    return false;
+                                }
+                            }
+                        }
+                        prev = Some((x, y));
+                        if cmd == 'M' {
+                            cmd = 'L';
+                        }
+                    }
+                    'Q' => {
+                        let (Some(cx), Some(cy), Some(x), Some(y)) = (
+                            read_num(&mut chars),
+                            read_num(&mut chars),
+                            read_num(&mut chars),
+                            read_num(&mut chars),
+                        ) else {
+                            return false;
+                        };
+                        let Some(p) = prev else { return false };
+                        let dx1 = (cx - p.0).abs();
+                        let dy1 = (cy - p.1).abs();
+                        let dx2 = (x - cx).abs();
+                        let dy2 = (y - cy).abs();
+                        let t1_horiz = dx1 > 1e-2 && dy1 <= 1e-2;
+                        let t1_vert = dy1 > 1e-2 && dx1 <= 1e-2;
+                        let t2_horiz = dx2 > 1e-2 && dy2 <= 1e-2;
+                        let t2_vert = dy2 > 1e-2 && dx2 <= 1e-2;
+                        if !((t1_horiz && t2_vert) || (t1_vert && t2_horiz)) {
+                            return false;
+                        }
+                        has_segment = true;
+                        prev = Some((x, y));
+                    }
+                    'H' => {
+                        let Some(x) = read_num(&mut chars) else {
+                            return false;
+                        };
+                        if let Some((_, py)) = prev {
+                            has_segment = true;
+                            prev = Some((x, py));
+                        }
+                    }
+                    'V' => {
+                        let Some(y) = read_num(&mut chars) else {
+                            return false;
+                        };
+                        if let Some((px, _)) = prev {
+                            has_segment = true;
+                            prev = Some((px, y));
+                        }
+                    }
+                    _ => return false,
+                }
+            }
+            has_segment
+        }
+
+        let elk_edges = extract_edge_path_ds(&elk_svg);
+        let dagre_edges = extract_edge_path_ds(&dagre_svg);
+        assert_eq!(
+            elk_edges.len(),
+            9,
+            "expected exactly 9 directed edge paths in ELK SVG"
+        );
+        assert_eq!(
+            dagre_edges.len(),
+            9,
+            "expected exactly 9 directed edge paths in Dagre SVG"
+        );
+        for d in &elk_edges {
+            assert!(
+                is_orthogonal_elk_edge(d),
+                "ELK edge path must be orthogonal (axis-aligned M/L with 90-deg Q fillets), got d={d:?}"
+            );
+        }
+        assert!(
+            dagre_edges.iter().any(|d| !is_orthogonal_elk_edge(d)),
+            "Dagre baseline must contain curved or non-orthogonal edge paths"
+        );
+    }
 }

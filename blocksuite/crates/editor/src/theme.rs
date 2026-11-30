@@ -5,8 +5,7 @@
 
 use std::{
     borrow::Cow,
-    collections::HashMap,
-    sync::{Arc, OnceLock, RwLock},
+    sync::{Arc, OnceLock},
 };
 
 use ui::{
@@ -252,71 +251,28 @@ impl PlaygroundTheme {
     }
 
     /// Box shadow layers of a `--affine-*-shadow` token in this theme, outermost first.
-    /// Inset layers and layers that do not parse are left out.
+    /// Inset layers are omitted at token generation time.
     pub fn shadows(self, name: &str) -> Vec<BoxShadow> {
-        static CACHE: OnceLock<RwLock<HashMap<&'static str, Vec<BoxShadow>>>> = OnceLock::new();
-        let Some(raw) = self.tokens().shadow(name) else {
+        let Some(layers) = self.tokens().shadow(name) else {
             return Vec::new();
         };
-        let cache = CACHE.get_or_init(|| RwLock::new(HashMap::new()));
-        if let Some(hit) = cache.read().ok().and_then(|map| map.get(raw).cloned()) {
-            return hit;
-        }
-        let parsed = parse_box_shadows(raw);
-        if let Ok(mut map) = cache.write() {
-            map.insert(raw, parsed.clone());
-        }
-        parsed
-    }
-}
-
-/// Parse a CSS `box-shadow` list of `<x> <y> <blur> [<spread>] <color>` layers.
-fn parse_box_shadows(value: &str) -> Vec<BoxShadow> {
-    // Layers are separated by the commas outside of `rgba(...)`.
-    let mut layers = Vec::new();
-    let (mut depth, mut start) = (0_i32, 0_usize);
-    for (index, ch) in value.char_indices() {
-        match ch {
-            '(' => depth += 1,
-            ')' => depth -= 1,
-            ',' if depth == 0 => {
-                layers.push(&value[start..index]);
-                start = index + 1;
-            }
-            _ => {}
-        }
-    }
-    layers.push(&value[start..]);
-
-    layers
-        .into_iter()
-        .filter_map(|layer| {
-            let layer = layer.trim();
-            if layer.split_whitespace().any(|word| word == "inset") {
-                return None;
-            }
-            let (lengths, color) = match layer.find("rgb") {
-                Some(at) => (&layer[..at], parse_rgb_function(&layer[at..])?),
-                None => {
-                    let at = layer.find('#')?;
-                    (&layer[..at], parse_hex_color(layer[at..].trim())?)
+        layers
+            .iter()
+            .map(|layer| BoxShadow {
+                color: ui::Rgba {
+                    r: layer.r,
+                    g: layer.g,
+                    b: layer.b,
+                    a: layer.a,
                 }
-            };
-            let lengths: Vec<f32> = lengths
-                .split_whitespace()
-                .map(|length| length.trim_end_matches("px").parse::<f32>())
-                .collect::<Result<_, _>>()
-                .ok()?;
-            let length = |index: usize| lengths.get(index).copied().unwrap_or(0.0);
-            (lengths.len() >= 2).then(|| BoxShadow {
-                color,
-                offset: point(px(length(0)), px(length(1))),
-                blur_radius: px(length(2)),
-                spread_radius: px(length(3)),
+                .into(),
+                offset: point(px(layer.offset_x), px(layer.offset_y)),
+                blur_radius: px(layer.blur_radius),
+                spread_radius: px(layer.spread_radius),
                 inset: false,
             })
-        })
-        .collect()
+            .collect()
+    }
 }
 
 /// Parse `rgb(r, g, b)` or `rgba(r, g, b, a)` with 0-255 channels and a 0-1 alpha.
@@ -651,33 +607,60 @@ mod tests {
     }
 
     #[test]
-    fn shadow_tokens_parse_into_outer_layers() {
-        for theme in [PlaygroundTheme::Light, PlaygroundTheme::Dark] {
-            let panel = theme.shadows("--affine-overlay-panel-shadow");
-            assert_eq!(panel.len(), 2, "{theme:?}");
-            assert_eq!(panel[0].offset, point(px(0.0), px(1.0)));
-            assert_eq!(panel[0].blur_radius, px(6.0));
-            assert_eq!(panel[1].offset, point(px(0.0), px(8.0)));
-            assert_eq!(panel[1].blur_radius, px(14.0));
-            assert!(
-                panel
-                    .iter()
-                    .all(|layer| layer.color.a > 0.0 && !layer.inset)
-            );
+    fn shadow_tokens_expose_compile_time_layers_with_exact_semantics() {
+        let light = PlaygroundTheme::Light;
+        let dark = PlaygroundTheme::Dark;
 
-            // A hex color with alpha, and a list whose inset layer is dropped.
-            let toolbar = theme.shadows("--affine-toolbar-shadow");
-            assert_eq!(toolbar.len(), 1, "{theme:?}");
-            assert_eq!(toolbar[0].offset, point(px(0.0), px(6.0)));
-            assert!(toolbar[0].color.a > 0.0 && toolbar[0].color.a < 1.0);
-            assert_eq!(theme.shadows("--affine-popover-shadow").len(), 2);
-        }
-        assert!(
-            PlaygroundTheme::Light
-                .shadows("--affine-not-a-shadow")
-                .is_empty()
+        assert_eq!(light.tokens().shadows.len(), 26);
+        assert_eq!(dark.tokens().shadows.len(), 26);
+
+        // 3-layer paper shadow in both themes.
+        let light_paper = light.shadows("--affine-note-shadow-paper");
+        let dark_paper = dark.shadows("--affine-note-shadow-paper");
+        assert_eq!(light_paper.len(), 3);
+        assert_eq!(dark_paper.len(), 3);
+        assert_ne!(light_paper, dark_paper);
+
+        // Inset layer is omitted at generation time, leaving 2 outer layers.
+        assert_eq!(light.shadows("--affine-popover-shadow").len(), 2);
+        assert_eq!(dark.shadows("--affine-popover-shadow").len(), 2);
+
+        // Hex alpha (#00000024 / #00000052) retains exact f32 channel precision.
+        let light_toolbar = light.shadows("--affine-toolbar-shadow");
+        let dark_toolbar = dark.shadows("--affine-toolbar-shadow");
+        assert_eq!(light_toolbar.len(), 1);
+        assert_eq!(dark_toolbar.len(), 1);
+        assert_eq!(
+            light_toolbar[0].color,
+            ui::Rgba {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0x24 as f32 / 255.0,
+            }
+            .into()
         );
-        assert!(parse_box_shadows("unset").is_empty());
+        assert_eq!(
+            dark_toolbar[0].color,
+            ui::Rgba {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0x52 as f32 / 255.0,
+            }
+            .into()
+        );
+
+        // Negative spread_radius is preserved.
+        let float_btn = light.shadows("--affine-float-button-shadow-1");
+        assert_eq!(float_btn.len(), 2);
+        assert_eq!(float_btn[0].spread_radius, px(-3.0));
+        assert_eq!(float_btn[1].spread_radius, px(-2.0));
+
+        // `unset` and unknown shadow names resolve to empty slices.
+        assert!(light.shadows("--affine-button-inner-shadow").is_empty());
+        assert!(dark.shadows("--affine-button-inner-shadow").is_empty());
+        assert!(light.shadows("--affine-not-a-shadow").is_empty());
     }
 
     #[test]

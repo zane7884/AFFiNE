@@ -16,7 +16,7 @@ pub mod icons {
 }
 
 pub use icons::{IconDef, icon_by_name};
-pub use tokens::{DARK_THEME, LIGHT_THEME, Rgba, TYPOGRAPHY, ThemeMode, ThemeTokens};
+pub use tokens::{DARK_THEME, LIGHT_THEME, Rgba, ShadowLayer, TYPOGRAPHY, ThemeMode, ThemeTokens};
 
 /// Base UI and document font family.
 pub const FONT_SANS: &str = "Inter";

@@ -299,9 +299,31 @@ function requirePx(map, name) {
   return parsePxStrict(requireVar(map, name), name);
 }
 
-function formatF32(n) {
-  const s = Number(n).toString();
-  return s.includes('.') ? `${s}_f32` : `${s}.0_f32`;
+const STRICT_NUMBER_RE = /^[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?$/;
+
+function parseStrictNumber(raw, context) {
+  const trimmed = String(raw).trim();
+  if (!STRICT_NUMBER_RE.test(trimmed)) {
+    throw new Error(`Invalid numeric value "${raw}" in ${context}`);
+  }
+  const n = Number(trimmed);
+  if (!Number.isFinite(n)) {
+    throw new Error(`Non-finite numeric value "${raw}" in ${context}`);
+  }
+  return n;
+}
+
+export function formatF32(n, context = 'value') {
+  if (
+    typeof n !== 'number' ||
+    !Number.isFinite(n) ||
+    !Number.isFinite(Math.fround(n))
+  ) {
+    throw new Error(`Out-of-range or non-finite f32 value "${n}" in ${context}`);
+  }
+  const normalized = Object.is(n, -0) ? 0 : n;
+  const s = String(normalized);
+  return /[eE]/.test(s) || s.includes('.') ? `${s}_f32` : `${s}.0_f32`;
 }
 
 function rustStr(s) {
@@ -323,43 +345,253 @@ function resolveColorVar(map, name, depth = 0) {
   return parseColor(raw);
 }
 
+function clampRange(n, min, max) {
+  return Math.max(min, Math.min(max, n));
+}
+
+export function parseShadowColor(raw, tokenName = 'shadow') {
+  const val = raw.trim();
+  if (val.startsWith('#')) {
+    const hex = val.slice(1);
+    if (hex.length === 3 && /^[0-9a-fA-F]{3}$/.test(hex)) {
+      const r = parseInt(hex[0] + hex[0], 16);
+      const g = parseInt(hex[1] + hex[1], 16);
+      const b = parseInt(hex[2] + hex[2], 16);
+      return {
+        rExpr: `${r}.0_f32 / 255.0_f32`,
+        gExpr: `${g}.0_f32 / 255.0_f32`,
+        bExpr: `${b}.0_f32 / 255.0_f32`,
+        alphaExpr: '1.0_f32',
+      };
+    }
+    if (hex.length === 4 && /^[0-9a-fA-F]{4}$/.test(hex)) {
+      const r = parseInt(hex[0] + hex[0], 16);
+      const g = parseInt(hex[1] + hex[1], 16);
+      const b = parseInt(hex[2] + hex[2], 16);
+      const a = parseInt(hex[3] + hex[3], 16);
+      return {
+        rExpr: `${r}.0_f32 / 255.0_f32`,
+        gExpr: `${g}.0_f32 / 255.0_f32`,
+        bExpr: `${b}.0_f32 / 255.0_f32`,
+        alphaExpr: `${a}.0_f32 / 255.0_f32`,
+      };
+    }
+    if (hex.length === 6 && /^[0-9a-fA-F]{6}$/.test(hex)) {
+      const r = parseInt(hex.slice(0, 2), 16);
+      const g = parseInt(hex.slice(2, 4), 16);
+      const b = parseInt(hex.slice(4, 6), 16);
+      return {
+        rExpr: `${r}.0_f32 / 255.0_f32`,
+        gExpr: `${g}.0_f32 / 255.0_f32`,
+        bExpr: `${b}.0_f32 / 255.0_f32`,
+        alphaExpr: '1.0_f32',
+      };
+    }
+    if (hex.length === 8 && /^[0-9a-fA-F]{8}$/.test(hex)) {
+      const r = parseInt(hex.slice(0, 2), 16);
+      const g = parseInt(hex.slice(2, 4), 16);
+      const b = parseInt(hex.slice(4, 6), 16);
+      const a = parseInt(hex.slice(6, 8), 16);
+      return {
+        rExpr: `${r}.0_f32 / 255.0_f32`,
+        gExpr: `${g}.0_f32 / 255.0_f32`,
+        bExpr: `${b}.0_f32 / 255.0_f32`,
+        alphaExpr: `${a}.0_f32 / 255.0_f32`,
+      };
+    }
+    return null;
+  }
+
+  const fnMatch = val.match(/^rgba?\(\s*([^)]+?)\s*\)$/i);
+  if (fnMatch) {
+    const inner = fnMatch[1];
+    let rgbParts;
+    let alphaPart;
+    if (inner.includes(',')) {
+      const parts = inner.split(',').map(p => p.trim());
+      if (parts.length !== 3 && parts.length !== 4) {
+        throw new Error(
+          `Expected 3 or 4 channels in shadow color "${raw}" of ${tokenName}`
+        );
+      }
+      rgbParts = parts.slice(0, 3);
+      alphaPart = parts[3];
+    } else {
+      const slashParts = inner.split('/').map(p => p.trim());
+      if (slashParts.length > 2) {
+        throw new Error(
+          `Invalid slash syntax in shadow color "${raw}" of ${tokenName}`
+        );
+      }
+      rgbParts = slashParts[0].split(/\s+/).filter(Boolean);
+      if (rgbParts.length !== 3) {
+        throw new Error(
+          `Expected 3 RGB channels in shadow color "${raw}" of ${tokenName}`
+        );
+      }
+      alphaPart = slashParts[1];
+    }
+
+    const parseChannelExpr = chRaw => {
+      if (chRaw.endsWith('%')) {
+        const pct = clampRange(
+          parseStrictNumber(chRaw.slice(0, -1), tokenName),
+          0,
+          100
+        );
+        return `${formatF32(pct / 100, tokenName)}`;
+      }
+      const ch = clampRange(parseStrictNumber(chRaw, tokenName), 0, 255);
+      return `${formatF32(ch, tokenName)} / 255.0_f32`;
+    };
+
+    const rExpr = parseChannelExpr(rgbParts[0]);
+    const gExpr = parseChannelExpr(rgbParts[1]);
+    const bExpr = parseChannelExpr(rgbParts[2]);
+    let alphaExpr = '1.0_f32';
+    if (alphaPart !== undefined) {
+      if (alphaPart.endsWith('%')) {
+        const pct = clampRange(
+          parseStrictNumber(alphaPart.slice(0, -1), tokenName),
+          0,
+          100
+        );
+        alphaExpr = formatF32(pct / 100, tokenName);
+      } else {
+        const alpha = clampRange(
+          parseStrictNumber(alphaPart, tokenName),
+          0,
+          1
+        );
+        alphaExpr = formatF32(alpha, tokenName);
+      }
+    }
+    return { rExpr, gExpr, bExpr, alphaExpr };
+  }
+
+  return null;
+}
+
+function parseShadowLengthPx(token, tokenName) {
+  const m = token.trim().match(/^(.+?)(?:px)?$/i);
+  if (!m) {
+    throw new Error(
+      `Unparseable shadow length "${token}" in ${tokenName}`
+    );
+  }
+  return parseStrictNumber(m[1], tokenName);
+}
+
+export function parseShadowLayers(raw, tokenName = 'shadow') {
+  const trimmed = raw.trim();
+  if (trimmed === 'unset' || trimmed === 'none') {
+    return [];
+  }
+
+  // Split by commas outside parentheses so `rgba(r, g, b, a)` stays intact.
+  const parts = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i];
+    if (ch === '(') depth += 1;
+    else if (ch === ')') depth -= 1;
+    else if (ch === ',' && depth === 0) {
+      parts.push(trimmed.slice(start, i));
+      start = i + 1;
+    }
+  }
+  if (depth !== 0) {
+    throw new Error(`Unbalanced parentheses in shadow ${tokenName}: ${raw}`);
+  }
+  parts.push(trimmed.slice(start));
+
+  const layers = [];
+  for (const rawLayer of parts) {
+    const layer = rawLayer.trim();
+    if (!layer) {
+      throw new Error(`Empty shadow layer in ${tokenName}: ${raw}`);
+    }
+    if (layer.split(/\s+/).includes('inset')) {
+      continue;
+    }
+
+    const rgbIdx = layer.search(/\brgba?\(/i);
+    const hexIdx = layer.indexOf('#');
+    let colorIdx = -1;
+    if (rgbIdx !== -1 && (hexIdx === -1 || rgbIdx < hexIdx)) {
+      colorIdx = rgbIdx;
+    } else if (hexIdx !== -1) {
+      colorIdx = hexIdx;
+    }
+    if (colorIdx === -1) {
+      throw new Error(
+        `Missing color in outer shadow layer of ${tokenName}: ${layer}`
+      );
+    }
+
+    const lengthsText = layer.slice(0, colorIdx).trim();
+    const colorText = layer.slice(colorIdx).trim();
+    const color = parseShadowColor(colorText, tokenName);
+    if (!color) {
+      throw new Error(
+        `Unparseable shadow color "${colorText}" in ${tokenName}: ${layer}`
+      );
+    }
+
+    const lengthTokens = lengthsText ? lengthsText.split(/\s+/) : [];
+    if (lengthTokens.length < 2 || lengthTokens.length > 4) {
+      throw new Error(
+        `Expected 2-4 lengths in shadow layer of ${tokenName}, got ${lengthTokens.length}: ${layer}`
+      );
+    }
+    const lengths = lengthTokens.map(tok =>
+      parseShadowLengthPx(tok, tokenName)
+    );
+    const blurRadius = lengths[2] ?? 0;
+    if (blurRadius < 0) {
+      throw new Error(
+        `Negative blur radius ${blurRadius} in shadow ${tokenName}: ${layer}`
+      );
+    }
+    layers.push({
+      offset_x: lengths[0],
+      offset_y: lengths[1],
+      blur_radius: blurRadius,
+      spread_radius: lengths[3] ?? 0,
+      rExpr: color.rExpr,
+      gExpr: color.gExpr,
+      bExpr: color.bExpr,
+      alphaExpr: color.alphaExpr,
+    });
+  }
+
+  return layers;
+}
+
+export function formatShadowLayer(l, tokenName = 'shadow') {
+  return `ShadowLayer { offset_x: ${formatF32(l.offset_x, tokenName)}, offset_y: ${formatF32(l.offset_y, tokenName)}, blur_radius: ${formatF32(l.blur_radius, tokenName)}, spread_radius: ${formatF32(l.spread_radius, tokenName)}, r: ${l.rExpr}, g: ${l.gExpr}, b: ${l.bExpr}, a: ${l.alphaExpr} }`;
+}
+
 function buildThemeSection(mergedMap) {
   const colors = [];
   const shadows = [];
-  const notePalette = [];
-  const shapePalette = [];
-  const connectorPalette = [];
 
   const sortedNames = [...mergedMap.keys()].sort(cmpCodeUnit);
   for (const name of sortedNames) {
     const raw = mergedMap.get(name);
     if (/shadow/i.test(name) && !parseColor(raw)) {
-      shadows.push([name, raw]);
+      shadows.push([name, parseShadowLayers(raw, name)]);
       continue;
     }
 
     const color = resolveColorVar(mergedMap, name);
     if (color) {
       colors.push([name, color]);
-      if (
-        name.startsWith('--affine-note-background-') ||
-        name.startsWith('--affine-v2-edgeless-note-')
-      ) {
-        notePalette.push([name, color]);
-      }
-      if (
-        name.startsWith('--affine-palette-shape-') ||
-        name.startsWith('--affine-v2-edgeless-palette-')
-      ) {
-        shapePalette.push([name, color]);
-      }
-      if (name.startsWith('--affine-palette-line-')) {
-        connectorPalette.push([name, color]);
-      }
     }
   }
 
-  return { colors, shadows, notePalette, shapePalette, connectorPalette };
+  return { colors, shadows };
 }
 
 function generateTokensRs(nodeModulesDir) {
@@ -398,7 +630,17 @@ function generateTokensRs(nodeModulesDir) {
     entries.map(([k, c]) => `    (${rustStr(k)}, ${formatRgba(c)}),`).join('\n');
 
   const renderShadowSlice = entries =>
-    entries.map(([k, v]) => `    (${rustStr(k)}, ${rustStr(v)}),`).join('\n');
+    entries
+      .map(([k, layers]) => {
+        if (layers.length === 0) {
+          return `    (${rustStr(k)}, &[]),`;
+        }
+        const items = layers
+          .map(layer => `        ${formatShadowLayer(layer, k)},`)
+          .join('\n');
+        return `    (${rustStr(k)}, &[\n${items}\n    ]),`;
+      })
+      .join('\n');
 
   const renderThemeConst = (constName, map, data) => `pub const ${constName}: ThemeTokens = ThemeTokens {
     brand: ${formatRgba(pickColor(map, '--affine-brand-color'))},
@@ -428,15 +670,6 @@ ${renderColorSlice(data.colors)}
     ],
     shadows: &[
 ${renderShadowSlice(data.shadows)}
-    ],
-    note_palette: &[
-${renderColorSlice(data.notePalette)}
-    ],
-    shape_palette: &[
-${renderColorSlice(data.shapePalette)}
-    ],
-    connector_palette: &[
-${renderColorSlice(data.connectorPalette)}
     ],
 };`;
 
@@ -485,6 +718,18 @@ impl Rgba {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShadowLayer {
+    pub offset_x: f32,
+    pub offset_y: f32,
+    pub blur_radius: f32,
+    pub spread_radius: f32,
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeMode {
     Light,
@@ -494,10 +739,8 @@ pub enum ThemeMode {
 #[derive(Debug, Clone, Copy)]
 pub struct TypographyTokens {
     pub font_family: &'static str,
-    pub font_serif_family: &'static str,
     pub font_mono_family: &'static str,
     pub font_sans_family: &'static str,
-    pub font_number_family: &'static str,
     pub font_code_family: &'static str,
     pub font_base_px: f32,
     pub font_sm_px: f32,
@@ -508,7 +751,6 @@ pub struct TypographyTokens {
     pub font_h4_px: f32,
     pub font_h5_px: f32,
     pub font_h6_px: f32,
-    pub line_height_css: &'static str,
     pub line_height_base_px: f32,
     pub editor_width_px: f32,
     pub paragraph_space_px: f32,
@@ -518,10 +760,8 @@ pub struct TypographyTokens {
 
 pub const TYPOGRAPHY: TypographyTokens = TypographyTokens {
     font_family: ${rustStr(requireVar(root, '--affine-font-family'))},
-    font_serif_family: ${rustStr(requireVar(root, '--affine-font-serif-family'))},
     font_mono_family: ${rustStr(requireVar(root, '--affine-font-mono-family'))},
     font_sans_family: ${rustStr(requireVar(root, '--affine-font-sans-family'))},
-    font_number_family: ${rustStr(requireVar(root, '--affine-font-number-family'))},
     font_code_family: ${rustStr(requireVar(root, '--affine-font-code-family'))},
     font_base_px: ${formatF32(basePx)},
     font_sm_px: ${formatF32(requirePx(root, '--affine-font-sm'))},
@@ -532,7 +772,6 @@ pub const TYPOGRAPHY: TypographyTokens = TypographyTokens {
     font_h4_px: ${formatF32(requirePx(root, '--affine-font-h-4'))},
     font_h5_px: ${formatF32(requirePx(root, '--affine-font-h-5'))},
     font_h6_px: ${formatF32(requirePx(root, '--affine-font-h-6'))},
-    line_height_css: ${rustStr(lineHeightRaw)},
     line_height_base_px: ${formatF32(resolvedLineHeightPx)},
     editor_width_px: ${formatF32(requirePx(root, '--affine-editor-width'))},
     paragraph_space_px: ${formatF32(requirePx(root, '--affine-paragraph-space'))},
@@ -567,10 +806,7 @@ pub struct ThemeTokens {
     pub hover: Rgba,
     pub edgeless_grid: Rgba,
     pub colors: &'static [(&'static str, Rgba)],
-    pub shadows: &'static [(&'static str, &'static str)],
-    pub note_palette: &'static [(&'static str, Rgba)],
-    pub shape_palette: &'static [(&'static str, Rgba)],
-    pub connector_palette: &'static [(&'static str, Rgba)],
+    pub shadows: &'static [(&'static str, &'static [ShadowLayer])],
 }
 
 impl ThemeTokens {
@@ -581,7 +817,7 @@ impl ThemeTokens {
             .map(|idx| self.colors[idx].1)
     }
 
-    pub fn shadow(&self, css_var: &str) -> Option<&'static str> {
+    pub fn shadow(&self, css_var: &str) -> Option<&'static [ShadowLayer]> {
         self.shadows
             .binary_search_by_key(&css_var, |(name, _)| *name)
             .ok()
@@ -1033,9 +1269,22 @@ function main() {
   }
 }
 
-try {
-  main();
-} catch (error) {
-  console.error(error instanceof Error ? error.message : String(error));
-  process.exitCode = 1;
+let isDirectRun = false;
+if (process.argv[1]) {
+  try {
+    isDirectRun =
+      fs.realpathSync(process.argv[1]) ===
+      fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    isDirectRun = false;
+  }
+}
+
+if (isDirectRun) {
+  try {
+    main();
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  }
 }

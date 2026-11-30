@@ -63,7 +63,6 @@ foreign-types = "0.5"
 frame-audit = { path = "../../tools/frame-audit" }
 futures = "0.3.34"
 getrandom = { version = "0.3.4", features = ["wasm_js"] }
-heapless = "0.9.2"
 icu_segmenter = { version = "2.3.0", default-features = false, features = ["compiled_data"] }
 image = { version = "0.25.1", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
 indexmap = { version = "2.7.0", features = ["serde"] }
@@ -172,7 +171,6 @@ pin-project = "1.1.10"
 pollster = "0.4.0"
 rand = { version = "0.9", default-features = false, features = ["std", "std_rng", "os_rng", "small_rng", "thread_rng"] }
 raw-window-handle = "0.6"
-regex = { version = "1.5", default-features = false, features = ["std", "perf"] }
 resvg = { version = "0.46.0", default-features = false, features = ["raster-images"] }
 rustc-hash = "2.1.0"
 seahash = "4.1"
@@ -240,6 +238,10 @@ opt-level = "s"
 opt-level = "s"
 [profile.dev.package.merman-editor-core]
 opt-level = "s"
+[profile.dev.package.merman-elk-layered]
+opt-level = 0
+[profile.dev.package.merman-layout-elk]
+opt-level = 0
 [profile.dev.package.merman-markup]
 opt-level = "s"
 [profile.dev.package.merman-model]
@@ -312,6 +314,10 @@ opt-level = 0
 opt-level = 0
 [profile.test.package.merman-editor-core]
 opt-level = 0
+[profile.test.package.merman-elk-layered]
+opt-level = 0
+[profile.test.package.merman-layout-elk]
+opt-level = 0
 [profile.test.package.merman-markup]
 opt-level = 0
 [profile.test.package.merman-model]
@@ -355,6 +361,10 @@ opt-level = "z"
 [profile.release.package.merman-core]
 opt-level = "z"
 [profile.release.package.merman-editor-core]
+opt-level = "z"
+[profile.release.package.merman-elk-layered]
+opt-level = "z"
+[profile.release.package.merman-layout-elk]
 opt-level = "z"
 [profile.release.package.merman-markup]
 opt-level = "z"

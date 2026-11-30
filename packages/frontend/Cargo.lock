@@ -3485,6 +3485,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "merman-elk-layered"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "897499a47993ef5999ce9d9498210a95e0ab6fe7b0814cb4513a7418ba66d132"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "merman-layout-elk"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "668cd869cdfd7b774b6e7d4ff7d1d477b29dd47f61cd96ee9d24e69a2441584b"
+dependencies = [
+ "merman-elk-layered",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "merman-markup"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3531,6 +3550,7 @@ dependencies = [
  "libm",
  "manatee",
  "memchr",
+ "merman-layout-elk",
  "merman-markup",
  "merman-model",
  "merman-theme-contract",
